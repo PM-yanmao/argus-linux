@@ -3872,6 +3872,11 @@ fn sample_npus(npus: &mut [AccelNpu], now: Instant) -> Vec<NpuStats> {
         let power_state = read_trimmed(&npu.dev_path.join("power_state"))
             .or_else(|| read_trimmed(&npu.dev_path.join("power_mode")))
             .filter(|s| !s.is_empty());
+        let info = Some(Arc::new(crate::hardware::NpuInfo {
+            driver_version: npu.driver.clone(),
+            physical_location: npu.pci_slot.clone(),
+            ..Default::default()
+        }));
         out.push(NpuStats {
             id: npu.id.clone(),
             name: npu.name.clone(),
@@ -3882,6 +3887,8 @@ fn sample_npus(npus: &mut [AccelNpu], now: Instant) -> Vec<NpuStats> {
             driver: npu.driver.clone(),
             pci_slot: npu.pci_slot.clone(),
             power_state,
+            info,
+            shared_used: None,
         });
     }
     out

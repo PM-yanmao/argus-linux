@@ -1,6 +1,6 @@
 //! Battery and NPU performance detail views.
 use super::super::super::*;
-use super::{Device, HALF_MIN, MAIN_MIN, duration, missing, or_missing};
+use super::{Device, HALF_MIN, MAIN_MIN, duration, gb, gb_symbol, missing, or_missing};
 use charts::{ChartHeight, Line, Look, MetricFormat, Scale};
 
 /// Whole-percent utilization of an NPU, or `None` when no reading is available.
@@ -55,10 +55,14 @@ impl Desktop {
             return Vec::new();
         };
         let util = npu_percent(npu);
+        let info = npu.info.as_deref();
         let is_zh = argus_core::i18n::shown_tag().starts_with("zh");
         let fmt_mhz = |mhz: u32| -> (String, String) {
             if mhz >= 1000 {
-                (crate::regional::number!("{:.2}", f64::from(mhz) / 1000.), "GHz".into())
+                (
+                    crate::regional::number!("{:.2}", f64::from(mhz) / 1000.),
+                    "GHz".into(),
+                )
             } else {
                 (format!("{mhz}"), "MHz".into())
             }
@@ -73,18 +77,37 @@ impl Desktop {
             let (val, unit) = fmt_mhz(freq);
             stats.push(self.stat(label("performance.cpu.speed"), val, Some(unit), None));
         }
-        if let Some(mem) = npu.memory_used {
-            let mem_label = if is_zh {
-                "内存占用".to_owned()
-            } else {
-                "Memory".to_owned()
-            };
+        let memory = |key: &str, used: Option<u64>, total: Option<u64>| {
+            let amount = |bytes: Option<u64>| bytes.map(|v| gb(v as f64)).unwrap_or_else(missing);
+            self.stat(
+                label(key),
+                format!("{} / {}", amount(used), amount(total)),
+                Some(gb_symbol()),
+                None,
+            )
+        };
+        let has_shared = npu.shared_used.is_some() || info.and_then(|i| i.shared_total).is_some();
+        let has_total_cap = info.and_then(|i| i.memory_total).is_some();
+        if has_shared {
+            stats.push(memory(
+                "performance.npu.sharedMemory",
+                npu.shared_used,
+                info.and_then(|i| i.shared_total),
+            ));
+        }
+        if has_total_cap {
+            stats.push(memory(
+                "performance.npu.totalMemory",
+                npu.memory_used,
+                info.and_then(|i| i.memory_total),
+            ));
+        } else if let Some(mem) = npu.memory_used {
             let formatted = theme::bytes(mem as f64, false);
             let (val, unit) = formatted
                 .split_once(' ')
                 .map(|(v, u)| (v.to_owned(), Some(u.to_owned())))
                 .unwrap_or((formatted, None));
-            stats.push(self.stat(mem_label, val, unit, None));
+            stats.push(self.stat(label("performance.npu.totalMemory"), val, unit, None));
         }
         let plain = |value: String| div().child(value).into_any_element();
         let mut specs: Vec<(String, AnyElement)> = Vec::new();
@@ -99,20 +122,39 @@ impl Desktop {
                 plain(format!("{val} {unit}")),
             ));
         }
-        if let Some(driver) = npu.driver.as_deref().filter(|d| !d.is_empty()) {
-            specs.push((label("performance.gpu.driverVersion"), plain(driver.to_owned())));
+        if let Some(driver) = info
+            .and_then(|i| i.driver_version.as_deref())
+            .or(npu.driver.as_deref())
+            .map(str::trim)
+            .filter(|d| !d.is_empty())
+        {
+            specs.push((
+                label("performance.gpu.driverVersion"),
+                plain(driver.to_owned()),
+            ));
+        }
+        if let Some(date) = info
+            .and_then(|i| i.driver_date.as_deref())
+            .map(str::trim)
+            .filter(|d| !d.is_empty())
+        {
+            specs.push((
+                label("performance.gpu.driverDate"),
+                plain(date.to_owned()),
+            ));
         }
         if let Some(state) = npu.power_state.as_deref().filter(|s| !s.is_empty()) {
             specs.push((label("common.status"), plain(state.to_owned())));
         }
-        if let Some(slot) = npu.pci_slot.as_deref().filter(|s| !s.is_empty()) {
+        if let Some(loc) = info
+            .and_then(|i| i.physical_location.as_deref())
+            .or(npu.pci_slot.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             specs.push((
-                if is_zh {
-                    "位置".to_owned()
-                } else {
-                    "Location".to_owned()
-                },
-                plain(slot.to_owned()),
+                label("performance.npu.physicalLocation"),
+                plain(loc.to_owned()),
             ));
         }
         if !npu.id.is_empty() {
