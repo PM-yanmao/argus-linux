@@ -3,7 +3,7 @@
 use crate::native_runtime::Host;
 pub use crate::update_state::{InstallError, ReleaseEntry, UpdatePhase, UpdateStatus, Updates};
 
-pub const REPO: &str = "Ray-lea/Argus";
+pub const REPO: &str = "PM-yanmao/argus-linux";
 pub const UPDATED_ARG: &str = "--updated";
 pub const MAX_NOTES_FILE_BYTES: usize = 512 * 1024;
 pub const PROXY_PRESETS: &[&str] = &[];
@@ -34,7 +34,7 @@ pub fn normalize_proxy(proxy: &str) -> Result<String, String> {
     Ok(proxy.trim().to_owned())
 }
 pub fn open_release_page(_version: &str, _portable: bool) -> Result<(), String> {
-    crate::shell::open_url("https://github.com/Ray-lea/Argus/releases")
+    crate::shell::open_url("https://github.com/PM-yanmao/argus-linux/releases")
 }
 pub fn open_notes(
     _notes: &str,

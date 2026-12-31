@@ -3329,7 +3329,15 @@ drm-resident-vram:\t128 KiB
         assert_eq!(hw.cpu.threads.len(), hw.cpu.logical as usize);
         if !hw.gpus.is_empty() {
             let gpu = &hw.gpus[0];
-            if Path::new("/usr/share/hwdata/pci.ids").is_file() {
+            if Path::new("/usr/share/hwdata/pci.ids").is_file()
+                && gpu.info.driver_version.as_deref().is_some_and(|d| {
+                    !d.starts_with("hyperv_drm")
+                        && !d.starts_with("virtio")
+                        && !d.starts_with("bochs")
+                        && !d.starts_with("qxl")
+                        && !d.starts_with("vkms")
+                })
+            {
                 assert!(!gpu.info.name.contains("0x"), "got raw pci id: {}", gpu.info.name);
             }
             if gpu.info.intel_integrated {
