@@ -16,11 +16,19 @@ permissions:
 
 jobs:
   build-deb:
-    name: Build DEB & AppImage (Ubuntu 24.04)
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    name: Build DEB & AppImage (Ubuntu 24.04, ${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Install build dependencies
         run: |
@@ -40,10 +48,13 @@ jobs:
             dpkg-dev
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        run: rustup default "$(cat .rust-version)"
 
       - name: Cache Cargo dependencies
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: linux-${{ matrix.arch }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Run unit tests
         run: |
@@ -51,35 +62,49 @@ jobs:
           cargo test -p argus-view-logic --lib
 
       - name: Build release binary
-        run: cargo build --release --bin argus
+        run: |
+          test "$(uname -m)" = "${{ matrix.arch }}"
+          cargo build --locked --release --bin argus
+          # Verify the native loader and non-GUI entry point, without touching any process.
+          result=0
+          ./target/release/argus --argus-process-action || result=$?
+          test "$result" = 1
 
       - name: Package DEB
         run: bash packaging/linux/build-deb.sh
 
       - name: Package AppImage
         run: |
-          curl -fsSL -o appimagetool-x86_64.AppImage \
-            https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
-          chmod +x appimagetool-x86_64.AppImage
-          APPIMAGETOOL="./appimagetool-x86_64.AppImage" APPIMAGE_EXTRACT_AND_RUN=1 bash packaging/linux/build-appimage.sh
+          curl -fsSL -o appimagetool-${{ matrix.arch }}.AppImage \
+            https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-${{ matrix.arch }}.AppImage
+          chmod +x appimagetool-${{ matrix.arch }}.AppImage
+          APPIMAGETOOL="./appimagetool-${{ matrix.arch }}.AppImage" APPIMAGE_EXTRACT_AND_RUN=1 bash packaging/linux/build-appimage.sh
 
       - name: Upload DEB artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: argus-taskmanager-deb
+          name: argus-taskmanager-deb-${{ matrix.arch }}
           path: dist/*.deb
           if-no-files-found: error
 
       - name: Upload AppImage artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: argus-taskmanager-appimage
+          name: argus-taskmanager-appimage-${{ matrix.arch }}
           path: dist/*.AppImage
           if-no-files-found: error
 
   build-rpm:
-    name: Build RPM (Fedora 42)
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    name: Build RPM (Fedora 42, ${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
     container: fedora:42
     steps:
       - name: Install build dependencies
@@ -102,23 +127,29 @@ jobs:
             ca-certificates
 
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Install Rust toolchain
         run: |
-          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable --profile minimal
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain "$(cat .rust-version)" --profile minimal
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
 
       - name: Build release binary
-        run: cargo build --release --bin argus
+        run: |
+          test "$(uname -m)" = "${{ matrix.arch }}"
+          cargo build --locked --release --bin argus
+          # Verify the native loader and non-GUI entry point, without touching any process.
+          result=0
+          ./target/release/argus --argus-process-action || result=$?
+          test "$result" = 1
 
       - name: Package RPM
         run: bash packaging/linux/build-rpm.sh
 
       - name: Upload RPM artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: argus-taskmanager-rpm
+          name: argus-taskmanager-rpm-${{ matrix.arch }}
           path: dist/*.rpm
           if-no-files-found: error
 
@@ -128,27 +159,20 @@ jobs:
     runs-on: ubuntu-24.04
     if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.tag != '')
     steps:
-      - name: Download DEB artifact
-        uses: actions/download-artifact@v4
+      - name: Download packages for both architectures
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: argus-taskmanager-deb
-          path: release-assets
-
-      - name: Download RPM artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: argus-taskmanager-rpm
-          path: release-assets
-
-      - name: Download AppImage artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: argus-taskmanager-appimage
+          pattern: argus-taskmanager-*
+          merge-multiple: true
           path: release-assets
 
       - name: Generate SHA256SUMS
         working-directory: release-assets
-        run: sha256sum * > SHA256SUMS.txt
+        run: |
+          for suffix in _amd64.deb _arm64.deb .x86_64.rpm .aarch64.rpm -x86_64.AppImage -aarch64.AppImage; do
+            test -s *"$suffix"
+          done
+          sha256sum * > SHA256SUMS.txt
 
       - name: Publish release
         env:
@@ -157,6 +181,17 @@ jobs:
         run: |
           cat > notes.md <<'EOF'
           Community Linux port of [Ray-lea/Argus](https://github.com/Ray-lea/Argus) (`AGPL-3.0-or-later`).
+
+          Choose amd64/x86_64 for Intel and AMD PCs, or arm64/aarch64 for 64-bit ARM Linux.
+          ARM64 packages are built and tested on native CI runners. Physical ARM desktop and GPU testing is pending.
+
+          ### Linux packaging and monitoring
+          - 提供 x86_64 与 ARM64 的 DEB、RPM 和 AppImage，按系统架构选择一个安装包。
+          - 修复历史页将旧显卡名称显示为额外设备的问题。旧曲线保留在「更多读数」，新曲线从升级后开始。
+          - 修复显存计数重复累加和零驻留量误报。提高包修订号以支持从旧版升级。
+
+          History now tracks PCI GPUs by address. Old recordings remain available via More readings.
+          GPU memory reporting now respects zero resident bytes and avoids counting legacy fields twice.
 
           ### Installation
 
@@ -183,6 +218,6 @@ jobs:
           else
             gh release create "$TAG" release-assets/* \
               --repo "$GITHUB_REPOSITORY" \
-              --title "Argus Linux ${TAG}" \
+              --target "$GITHUB_SHA" --title "Argus Linux ${TAG}" \
               --notes-file notes.md
           fi

@@ -9,7 +9,7 @@
 *Community Linux port of [Ray-lea/Argus](https://github.com/Ray-lea/Argus) (based on v0.10.1)*
 
 [![Release](https://img.shields.io/github/v/release/PM-yanmao/argus-linux?include_prereleases&sort=semver&label=Release&color=2f80ed)](https://github.com/PM-yanmao/argus-linux/releases)
-[![Platform](https://img.shields.io/badge/Platform-Linux%20(Wayland%20%2F%20X11%2C%20x86__64)-0078D4)](#系统要求与已实测环境--tested-hardware--requirements)
+[![Platform](https://img.shields.io/badge/Platform-Linux%20(Wayland%20%2F%20X11%2C%20x86__64%20%2B%20ARM64)-0078D4)](#系统要求与已实测环境--tested-hardware--requirements)
 [![License](https://img.shields.io/badge/License-AGPL--3.0--or--later-A42E2B?logo=gnu&logoColor=white)](LICENSE)
 
 [下载安装](#下载与安装--installation) · [反馈问题](https://github.com/PM-yanmao/argus-linux/issues) · [上游项目 (Windows)](https://github.com/Ray-lea/Argus)
@@ -52,6 +52,13 @@
 
 前往 [GitHub Releases](https://github.com/PM-yanmao/argus-linux/releases/latest) 下载对应格式的安装包（由 GitHub Actions 自动构建）：
 
+| 运行 `uname -m` 的结果 | DEB | RPM / AppImage |
+| --- | --- | --- |
+| `x86_64` | `amd64` | `x86_64` |
+| `aarch64` | `arm64` | `aarch64` |
+
+只下载与本机匹配的安装包。ARM64 在原生 GitHub Actions 运行器上构建，测试覆盖核心逻辑与无界面命令入口，尚未验证实体 ARM 桌面的图形渲染、GPU 及传感器。
+
 ### Fedora / RHEL 系（`.rpm`）
 
 > 包名使用 `argus-taskmanager`（可执行文件 `/usr/bin/argus-taskmanager`），以避免与 Fedora 官方仓库中的 `argus` 网络审计包冲突。
@@ -81,7 +88,7 @@ chmod +x ./Argus-Linux-*.AppImage
 
 ### 系统要求
 
-- Linux x86_64（Wayland 或 X11 桌面环境）。进程信号操作需要支持 pidfd 的内核（Linux 5.3+），不支持时拒绝操作。
+- Linux x86_64 或 ARM64（Wayland 或 X11 桌面环境）。进程信号操作需要支持 pidfd 的内核（Linux 5.3+），不支持时拒绝操作。
 - 可选：`polkit`（图形提权弹窗与服务控制）、`iw`（Wi-Fi 链路速率）、NVIDIA 专有驱动（`libnvidia-ml.so.1` / `nvidia-smi`）
 
 ### 已实测硬件与环境
@@ -105,6 +112,10 @@ chmod +x ./Argus-Linux-*.AppImage
 | 进程 SM | `pmon` 报告的流式多处理器活动。混合图形与计算进程只计一次。不同采样窗口的进程读数不能相加还原整卡曲线。 |
 
 常规刷新在后台采样。第一次打开页面时数据可能尚未到达。命令行采集依赖 `nvidia-smi` 和 GNU coreutils 的 `/usr/bin/timeout`，超时或驱动无响应时会停止沿用旧样本。部分不支持的读数在当前图表中仍可能显示为 0。
+
+### 历史记录
+
+从 `v0.10.1-linux.4` 开始，具有 PCI 地址的 GPU 按地址保存历史记录。旧版按名称保存的数据仍可在「更多读数」中查看。升级时新曲线从首次采样开始，旧数据不会自动合并。移动显卡插槽或更改外接显卡拓扑时，PCI 地址可能改变。
 
 ### 已知限制
 
@@ -154,11 +165,13 @@ cargo test -p argus-view-logic --lib
 
 ### 自动发布 / Automated Releases
 
-推送形如 `v*` 的标签（例如 `v0.10.1-linux.2`）或在 GitHub Actions 手动触发 [release-linux.yml](.github/workflows/release-linux.yml)，将自动构建 `.deb`（Ubuntu 24.04）、`.rpm`（Fedora 42）与 `.AppImage`，并生成 `SHA256SUMS.txt` 发布到 GitHub Releases。
+推送形如 `v*` 的标签（例如 `v0.10.1-linux.4`）或在 GitHub Actions 手动触发 [release-linux.yml](.github/workflows/release-linux.yml)，将自动构建 `.deb`（Ubuntu 24.04）、`.rpm`（Fedora 42）与 `.AppImage`，并生成 `SHA256SUMS.txt` 发布到 GitHub Releases。
 
 ---
 
 ## English Summary
+
+Choose `amd64` / `x86_64` for Intel or AMD PCs and `arm64` / `aarch64` for 64-bit ARM. ARM64 desktop rendering and hardware telemetry still need testing on physical machines.
 
 This community port of [Ray-lea/Argus](https://github.com/Ray-lea/Argus) v0.10.1 brings the GPUI interface to Linux with KDE tray integration, systemd controls and Intel, AMD and NVIDIA monitoring. Signal operations require pidfd support and verify the process start time again after polkit authorization.
 

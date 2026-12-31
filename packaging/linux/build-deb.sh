@@ -20,6 +20,10 @@ if not m:
 print(m.group(1))
 PY
 )}"
+if [[ -z "${ARGUS_DEB_VERSION:-}" ]]; then
+    revision="$(awk '/^Release:/ {print int($2)}' "$ROOT/packaging/linux/argus.spec")"
+    VERSION="$VERSION-$revision"
+fi
 ARCH="$(dpkg --print-architecture 2>/dev/null || echo amd64)"
 
 rm -rf "$STAGE"

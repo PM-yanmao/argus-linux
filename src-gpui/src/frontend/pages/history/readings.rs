@@ -119,6 +119,8 @@ pub(super) struct Reading {
     pub(super) adapter: Option<String>,
     /// Recorded in the history at hand, or one of the base readings.
     pub(super) recorded: bool,
+    // Keep disconnected adapters in the chooser without giving them live tabs.
+    archived: bool,
     /// A device's reading: the device's name, and the reading's own short
     /// name ("Active time"), which the chooser lists under the device.
     pub(super) device: Option<String>,
@@ -160,6 +162,7 @@ impl Reading {
             trend: "cpu",
             adapter: None,
             recorded: false,
+            archived: false,
             device: None,
             part: None,
         }
@@ -875,6 +878,7 @@ pub(super) fn catalogue(
             .trend("gpu")
             .of_device(&device, text.trim_start_matches("history.device."));
             reading.total = total.map(key);
+            reading.archived = index.is_none() && hardware.is_some_and(|hw| !hw.gpus.is_empty());
             match part {
                 "util" => {
                     reading.tip = TipList::Processes("gpu");
@@ -937,6 +941,7 @@ pub(super) fn catalogue(
         .of_device(&device, "gpuUtil")
         .process("npu");
         reading.recorded = true;
+        reading.archived = index.is_none() && hardware.is_some_and(|hw| !hw.npus.is_empty());
         reading.adapter = multi.then(|| format!("npu.{id}"));
         out.push(reading);
     }
@@ -1156,7 +1161,7 @@ pub(super) fn tab_ids(readings: &[Reading]) -> Vec<String> {
     ];
     let adapters = readings
         .iter()
-        .filter(|r| r.id.starts_with("gpu.") && r.id.ends_with(".util"))
+        .filter(|r| !r.archived && r.id.starts_with("gpu.") && r.id.ends_with(".util"))
         .map(|r| r.id.clone())
         .collect::<Vec<_>>();
     if adapters.len() > 1 {
@@ -1166,7 +1171,7 @@ pub(super) fn tab_ids(readings: &[Reading]) -> Vec<String> {
     }
     let npus: Vec<_> = readings
         .iter()
-        .filter(|r| r.id.starts_with("npu.") && r.id.ends_with(".util"))
+        .filter(|r| !r.archived && r.id.starts_with("npu.") && r.id.ends_with(".util"))
         .map(|r| r.id.clone())
         .collect();
     if npus.len() > 1 {
@@ -1267,7 +1272,12 @@ mod tests {
                 .iter()
                 .find(|r| r.id == format!("gpu.{id}.temp"))
                 .unwrap();
-            assert_eq!(tabs[4 + slot], key);
+            if slot < 2 {
+                assert_eq!(tabs[4 + slot], key);
+            } else {
+                assert!(!tabs.contains(&key));
+                assert!(util.recorded);
+            }
             assert_eq!(util.adapter.as_deref(), Some(id));
             assert_eq!(util.device, temp.device);
             assert_eq!(util.long.matches(model).count(), 1);
@@ -1288,6 +1298,8 @@ mod tests {
             only.iter().find(|r| r.id == key).unwrap().name,
             format!("{prefix} 1")
         );
+        let archived = format!("gpu.{}.util", gone.0);
+        assert!(tab_ids(&catalogue(&channels, &palette, None)).contains(&archived));
         let offline = catalogue(&channels[..2], &palette, None);
         assert_eq!(
             offline.iter().find(|r| r.id == key).unwrap().name,

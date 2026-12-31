@@ -1279,11 +1279,12 @@ fn discover_drm_gpus(mem_total: u64) -> Vec<DrmGpu> {
         gpus.push(DrmGpu {
             luid,
             dev_path: dev,
-            pci_slot,
+            pci_slot: pci_slot.clone(),
             driver,
             vendor_hex: vendor,
             info: Arc::new(GpuInfo {
                 id: luid.to_string(),
+                history_id: pci_slot.map(|slot| format!("pci:{slot}")),
                 name: label,
                 dedicated_total: vram_total,
                 shared_total,
@@ -1321,6 +1322,7 @@ fn discover_drm_gpus(mem_total: u64) -> Vec<DrmGpu> {
             vendor_hex: "0x10de".to_owned(),
             info: Arc::new(GpuInfo {
                 id: luid.to_string(),
+                history_id: (!row.bus_id.is_empty()).then(|| format!("pci:{}", row.bus_id)),
                 name,
                 dedicated_total: row.mem_total,
                 shared_total: 0,
@@ -1367,55 +1369,8 @@ pub fn idle_residency_busy_pct(prev_idle_ms: u64, cur_idle_ms: u64, dt_ms: f64) 
 /// Parses `drm-pdev`, `drm-client-id`, `drm-resident-vram`, `drm-resident-system`,
 /// `drm-resident-gtt`, `drm-total-system` from `/proc/<pid>/fdinfo/<fd>`.
 pub fn parse_drm_fdinfo(text: &str) -> Option<(String, String, u64, u64)> {
-    let mut pdev = None;
-    let mut client_id = None;
-    let mut vram = 0u64;
-    let mut total_vram = 0u64;
-    let mut sys_mem = 0u64;
-    let mut total_sys = 0u64;
-    for line in text.lines() {
-        let Some((k, v)) = line.split_once(':') else {
-            continue;
-        };
-        let k = k.trim();
-        let v = v.trim();
-        match k {
-            "drm-pdev" => pdev = Some(v.to_owned()),
-            "drm-client-id" => client_id = Some(v.to_owned()),
-            "drm-resident-vram" | "drm-resident-vram0" | "drm-memory-vram" => {
-                vram = vram.saturating_add(parse_fdinfo_bytes(v));
-            }
-            "drm-total-vram" | "drm-total-vram0" => {
-                total_vram = total_vram.saturating_add(parse_fdinfo_bytes(v));
-            }
-            "drm-resident-system"
-            | "drm-resident-system0"
-            | "drm-resident-gtt"
-            | "drm-memory-gtt" => {
-                sys_mem = sys_mem.saturating_add(parse_fdinfo_bytes(v));
-            }
-            "drm-total-system" | "drm-total-system0" | "drm-total-gtt" => {
-                total_sys = total_sys.saturating_add(parse_fdinfo_bytes(v));
-            }
-            _ => {}
-        }
-    }
-    let dedicated = if vram > 0 { vram } else { total_vram };
-    let shared = if sys_mem > 0 { sys_mem } else { total_sys };
-    Some((pdev?, client_id?, dedicated, shared))
-}
-
-fn parse_fdinfo_bytes(val: &str) -> u64 {
-    let mut it = val.split_whitespace();
-    let Some(num) = it.next().and_then(|s| s.parse::<u64>().ok()) else {
-        return 0;
-    };
-    match it.next() {
-        Some("KiB") => num.saturating_mul(1024),
-        Some("MiB") => num.saturating_mul(1024 * 1024),
-        Some("GiB") => num.saturating_mul(1024 * 1024 * 1024),
-        _ => num,
-    }
+    let parsed = super::gpu::parse_process_drm_fdinfo(text)?;
+    Some((parsed.pdev, parsed.client_id, parsed.dedicated, parsed.shared))
 }
 
 fn sample_drm_fdinfo_memory(target_slots: &HashSet<String>) -> HashMap<String, (u64, u64)> {
@@ -3158,6 +3113,13 @@ mod tests {
         assert_eq!(idle_residency_busy_pct(1000, 1000, 1000.0), Some(100.0));
         assert_eq!(idle_residency_busy_pct(1000, 2500, 1000.0), Some(0.0));
         assert_eq!(idle_residency_busy_pct(2000, 1000, 1000.0), None);
+    }
+
+    #[test]
+    fn fdinfo_zero_resident_is_not_total_or_legacy_memory() {
+        let sample = "drm-pdev: 0000:01:00.0\ndrm-client-id: 1\ndrm-memory-vram: 4 MiB\ndrm-resident-vram: 0 KiB\ndrm-total-vram: 8 MiB\ndrm-memory-gtt: 3 MiB\ndrm-resident-gtt: 2 MiB";
+        let (_, _, dedicated, shared) = parse_drm_fdinfo(sample).unwrap();
+        assert_eq!((dedicated, shared), (0, 2 * 1024 * 1024));
     }
 
     #[test]

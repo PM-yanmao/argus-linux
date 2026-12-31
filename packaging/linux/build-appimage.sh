@@ -20,7 +20,11 @@ if not m:
 print(m.group(1))
 PY
 )}"
-ARCH="${ARCH:-x86_64}"
+if [[ -z "${ARGUS_APPIMAGE_VERSION:-}" ]]; then
+    revision="$(awk '/^Release:/ {print int($2)}' "$ROOT/packaging/linux/argus.spec")"
+    VERSION="$VERSION-$revision"
+fi
+ARCH="${ARCH:-$(uname -m)}"
 TOOL="${APPIMAGETOOL:-appimagetool}"
 
 rm -rf "$APPDIR"

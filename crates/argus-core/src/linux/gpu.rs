@@ -271,13 +271,27 @@ fn map_engine(name: &str) -> Option<(u32, &'static str)> {
     }
 }
 
+// Some drivers expose both legacy allocation and resident counters for the
+// same memory region. A reported zero means zero resident bytes.
+#[derive(Default)]
+struct Region {
+    resident: Option<u64>,
+    allocated: Option<u64>,
+    total: u64,
+}
+
+impl Region {
+    fn bytes(&self) -> u64 {
+        self.resident.or(self.allocated).unwrap_or(self.total)
+    }
+}
+
 pub fn parse_process_drm_fdinfo(text: &str) -> Option<ParsedProcessFdinfo> {
     let mut pdev = None;
     let mut client_id = None;
-    let mut vram = 0u64;
-    let mut total_vram = 0u64;
-    let mut sys_mem = 0u64;
-    let mut total_sys = 0u64;
+    let mut vram = Region::default();
+    let mut system = Region::default();
+    let mut gtt = Region::default();
     let mut engines = Vec::new();
     for line in text.lines() {
         let Some((k, v)) = line.split_once(':') else {
@@ -288,21 +302,14 @@ pub fn parse_process_drm_fdinfo(text: &str) -> Option<ParsedProcessFdinfo> {
         match k {
             "drm-pdev" => pdev = Some(v.to_owned()),
             "drm-client-id" => client_id = Some(v.to_owned()),
-            "drm-resident-vram" | "drm-resident-vram0" | "drm-memory-vram" => {
-                vram = vram.saturating_add(parse_bytes(v));
-            }
-            "drm-total-vram" | "drm-total-vram0" => {
-                total_vram = total_vram.saturating_add(parse_bytes(v));
-            }
-            "drm-resident-system"
-            | "drm-resident-system0"
-            | "drm-resident-gtt"
-            | "drm-memory-gtt" => {
-                sys_mem = sys_mem.saturating_add(parse_bytes(v));
-            }
-            "drm-total-system" | "drm-total-system0" | "drm-total-gtt" => {
-                total_sys = total_sys.saturating_add(parse_bytes(v));
-            }
+            "drm-resident-vram" | "drm-resident-vram0" => vram.resident = Some(parse_bytes(v)),
+            "drm-memory-vram" => vram.allocated = Some(parse_bytes(v)),
+            "drm-total-vram" | "drm-total-vram0" => vram.total = parse_bytes(v),
+            "drm-resident-system" | "drm-resident-system0" => system.resident = Some(parse_bytes(v)),
+            "drm-total-system" | "drm-total-system0" => system.total = parse_bytes(v),
+            "drm-resident-gtt" => gtt.resident = Some(parse_bytes(v)),
+            "drm-memory-gtt" => gtt.allocated = Some(parse_bytes(v)),
+            "drm-total-gtt" => gtt.total = parse_bytes(v),
             _ => {
                 if let Some(eng_name) = k.strip_prefix("drm-engine-")
                     && let Some((node, label)) = map_engine(eng_name)
@@ -316,8 +323,8 @@ pub fn parse_process_drm_fdinfo(text: &str) -> Option<ParsedProcessFdinfo> {
     Some(ParsedProcessFdinfo {
         pdev: pdev?,
         client_id: client_id?,
-        dedicated: if vram > 0 { vram } else { total_vram },
-        shared: if sys_mem > 0 { sys_mem } else { total_sys },
+        dedicated: vram.bytes(),
+        shared: system.bytes().saturating_add(gtt.bytes()),
         engines,
     })
 }
