@@ -1642,14 +1642,42 @@ fn nvidia_engines(row: &NvidiaSmiRow) -> [f32; 3] {
     [row.util, row.enc_util, row.dec_util]
 }
 
+pub fn is_pci_device_suspended(dev_path: &Path) -> bool {
+    if dev_path.as_os_str().is_empty() {
+        return false;
+    }
+    read_trimmed(&dev_path.join("power/runtime_status")).as_deref() == Some("suspended")
+}
+
+pub fn any_nvidia_gpu_awake() -> bool {
+    let Ok(entries) = fs::read_dir("/sys/bus/pci/drivers/nvidia") else {
+        return true;
+    };
+    let mut found = false;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(s) = name.to_str() else { continue };
+        if !s.contains(':') {
+            continue;
+        }
+        found = true;
+        if !is_pci_device_suspended(&entry.path()) {
+            return true;
+        }
+    }
+    !found
+}
+
 fn sample_gpus(
     cards: &mut [DrmGpu],
     now: Instant,
     fdinfo_mem: &HashMap<String, (u64, u64)>,
 ) -> Vec<GpuStats> {
-    let any_nvidia = cards.iter().any(|c| c.is_nvidia);
+    let any_awake_nvidia = cards
+        .iter()
+        .any(|c| c.is_nvidia && !is_pci_device_suspended(&c.dev_path));
     static CACHE: std::sync::OnceLock<std::sync::Mutex<super::gpu::Snapshot<NvidiaSmiRow>>> = std::sync::OnceLock::new();
-    let nvidia_rows = if any_nvidia {
+    let nvidia_rows = if any_awake_nvidia {
         super::gpu::snapshot(&CACHE, std::time::Duration::from_millis(500), query_nvidia_smi)
     } else {
         Vec::new()
@@ -1669,6 +1697,9 @@ fn sample_gpus(
                 engines: vec![0.0; card.info.engines.len()],
                 ..Default::default()
             };
+            if is_pci_device_suspended(&card.dev_path) {
+                return stats;
+            }
             let mut details = GpuDetails::default();
             let mut has_details = false;
 
@@ -3489,5 +3520,24 @@ E:MEMORY_DEVICE_1_LOCATOR=DIMM 1
             ..Default::default()
         };
         assert_eq!(nvidia_engines(&row), [41.0, 13.0, 7.0]);
+    }
+
+    #[test]
+    fn detects_pci_runtime_suspended_state() {
+        let base = std::env::temp_dir().join(format!("argus-rtpm-test-{}", std::process::id()));
+        let power = base.join("power");
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&power).unwrap();
+
+        assert!(!is_pci_device_suspended(Path::new("")));
+        assert!(!is_pci_device_suspended(&base));
+
+        fs::write(power.join("runtime_status"), "suspended\n").unwrap();
+        assert!(is_pci_device_suspended(&base));
+
+        fs::write(power.join("runtime_status"), "active\n").unwrap();
+        assert!(!is_pci_device_suspended(&base));
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

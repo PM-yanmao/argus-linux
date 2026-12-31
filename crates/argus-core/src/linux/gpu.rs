@@ -233,10 +233,13 @@ pub(super) fn smi(args: &[&str]) -> Option<String> {
 
 fn cached_nvidia_pmon() -> Vec<NvidiaPmonRow> {
     static CACHE: OnceLock<Mutex<Snapshot<NvidiaPmonRow>>> = OnceLock::new();
-    if !super::nvml::has_devices() {
+    if !super::nvml::has_devices() || !super::hardware::any_nvidia_gpu_awake() {
         return Vec::new();
     }
     snapshot(&CACHE, SAMPLE_MIN_INTERVAL, || {
+        if !super::hardware::any_nvidia_gpu_awake() {
+            return Vec::new();
+        }
         smi(&["pmon", "-c", "1", "-s", "um"])
             .map(|text| parse_nvidia_pmon(&text))
             .unwrap_or_default()

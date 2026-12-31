@@ -4,10 +4,34 @@
 use std::collections::HashMap;
 use std::fs;
 use std::process::Command;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use crate::error::ActionError;
 use crate::services::{ServiceAction, ServiceInfo, StartType};
+
+const UNIT_FILES_TTL: Duration = Duration::from_secs(60);
+const SERVICES_TTL: Duration = Duration::from_secs(5);
+
+type UnitFilesCache = Mutex<Option<(Instant, HashMap<String, &'static str>)>>;
+type ServicesCache = Mutex<Option<(Instant, Vec<ServiceInfo>)>>;
+
+static UNIT_FILES_CACHE: OnceLock<UnitFilesCache> = OnceLock::new();
+static SERVICES_CACHE: OnceLock<ServicesCache> = OnceLock::new();
+
+fn invalidate_caches(include_unit_files: bool) {
+    if let Some(cache) = SERVICES_CACHE.get()
+        && let Ok(mut guard) = cache.lock()
+    {
+        *guard = None;
+    }
+    if include_unit_files
+        && let Some(cache) = UNIT_FILES_CACHE.get()
+        && let Ok(mut guard) = cache.lock()
+    {
+        *guard = None;
+    }
+}
 
 fn valid_unit_name(name: &str) -> bool {
     !name.is_empty()
@@ -116,6 +140,15 @@ fn cgroup_service_pids() -> HashMap<String, u32> {
 }
 
 pub fn list() -> Result<Vec<ServiceInfo>, ActionError> {
+    let now = Instant::now();
+    let services_cache = SERVICES_CACHE.get_or_init(|| Mutex::new(None));
+    if let Ok(guard) = services_cache.lock()
+        && let Some((at, cached)) = guard.as_ref()
+        && now.saturating_duration_since(*at) < SERVICES_TTL
+    {
+        return Ok(cached.clone());
+    }
+
     let Ok(units_out) = Command::new("systemctl")
         .args(["--no-pager", "--plain", "--no-legend", "list-units", "--type=service", "--all"])
         .output()
@@ -125,16 +158,41 @@ pub fn list() -> Result<Vec<ServiceInfo>, ActionError> {
     if !units_out.status.success() {
         return Ok(Vec::new());
     }
-    let start_types = Command::new("systemctl")
-        .args(["--no-pager", "--plain", "--no-legend", "list-unit-files", "--type=service"])
-        .output()
+
+    let unit_files_cache = UNIT_FILES_CACHE.get_or_init(|| Mutex::new(None));
+    let cached_start_types = unit_files_cache
+        .lock()
         .ok()
-        .filter(|o| o.status.success())
-        .map(|o| parse_unit_files(&String::from_utf8_lossy(&o.stdout)))
-        .unwrap_or_default();
+        .and_then(|guard| {
+            guard
+                .as_ref()
+                .filter(|(at, _)| now.saturating_duration_since(*at) < UNIT_FILES_TTL)
+                .map(|(_, map)| map.clone())
+        });
+    let start_types = match cached_start_types {
+        Some(map) => map,
+        None => {
+            let map = Command::new("systemctl")
+                .args(["--no-pager", "--plain", "--no-legend", "list-unit-files", "--type=service"])
+                .output()
+                .ok()
+                .filter(|o| o.status.success())
+                .map(|o| parse_unit_files(&String::from_utf8_lossy(&o.stdout)))
+                .unwrap_or_default();
+            if let Ok(mut guard) = unit_files_cache.lock() {
+                *guard = Some((now, map.clone()));
+            }
+            map
+        }
+    };
+
     let pids = cgroup_service_pids();
     let text = String::from_utf8_lossy(&units_out.stdout);
-    Ok(parse_list_units(&text, &start_types, &pids))
+    let list = parse_list_units(&text, &start_types, &pids);
+    if let Ok(mut guard) = services_cache.lock() {
+        *guard = Some((now, list.clone()));
+    }
+    Ok(list)
 }
 
 fn map_systemctl_error(stderr: &str) -> ActionError {
@@ -187,7 +245,11 @@ pub fn control(name: &str, action: ServiceAction) -> Result<(), ActionError> {
         ServiceAction::Stop => "stop",
         ServiceAction::Restart => "restart",
     };
-    run_systemctl(&[verb, name])
+    let res = run_systemctl(&[verb, name]);
+    if res.is_ok() {
+        invalidate_caches(false);
+    }
+    res
 }
 
 pub fn set_start_type(name: &str, start_type: StartType) -> Result<(), ActionError> {
@@ -198,7 +260,11 @@ pub fn set_start_type(name: &str, start_type: StartType) -> Result<(), ActionErr
         StartType::Auto | StartType::AutoDelayed => "enable",
         StartType::Disabled | StartType::Manual => "disable",
     };
-    run_systemctl(&[verb, name])
+    let res = run_systemctl(&[verb, name]);
+    if res.is_ok() {
+        invalidate_caches(true);
+    }
+    res
 }
 
 #[cfg(test)]
