@@ -133,6 +133,8 @@ pub struct LinuxHardwareSource {
     npu_devices: Vec<AccelNpu>,
     fdinfo_at: Option<Instant>,
     cached_fdinfo: HashMap<String, (u64, u64)>,
+    prev_fdinfo_engines: HashMap<(String, String, u32), u64>,
+    cached_fdinfo_util: HashMap<String, [f32; 4]>,
     last_io_at: Option<Instant>,
 }
 
@@ -194,6 +196,8 @@ impl LinuxHardwareSource {
             npu_devices,
             fdinfo_at: None,
             cached_fdinfo: HashMap::new(),
+            prev_fdinfo_engines: HashMap::new(),
+            cached_fdinfo_util: HashMap::new(),
             last_io_at: None,
         }
     }
@@ -1304,6 +1308,8 @@ fn discover_drm_gpus(mem_total: u64) -> Vec<DrmGpu> {
                     engines.push("Video".to_owned());
                 }
             }
+        } else if driver == "i915" {
+            engines = vec!["3D".to_owned(), "Copy".to_owned(), "Video".to_owned()];
         } else if driver == "amdgpu" {
             engines = vec![
                 "3D".to_owned(),
@@ -1441,14 +1447,50 @@ pub fn parse_drm_fdinfo(text: &str) -> Option<(String, String, u64, u64)> {
     Some((parsed.pdev, parsed.client_id, parsed.dedicated, parsed.shared))
 }
 
-fn sample_drm_fdinfo_memory(target_slots: &HashSet<String>) -> HashMap<String, (u64, u64)> {
+pub fn compute_fdinfo_engine_util(
+    prev: &HashMap<(String, String, u32), u64>,
+    cur: &HashMap<(String, String, u32), u64>,
+    dt_ns: f64,
+) -> HashMap<String, [f32; 4]> {
+    let mut out = HashMap::new();
+    if dt_ns <= 1_000_000.0 {
+        return out;
+    }
+    let mut sums: HashMap<String, [u64; 4]> = HashMap::new();
+    for (key, &cur_ns) in cur {
+        let Some(&prev_ns) = prev.get(key) else {
+            continue;
+        };
+        let Some(delta) = cur_ns.checked_sub(prev_ns) else {
+            continue;
+        };
+        let idx = key.2 as usize;
+        if idx < 4 {
+            let entry = sums.entry(key.0.clone()).or_insert([0; 4]);
+            entry[idx] = entry[idx].saturating_add(delta);
+        }
+    }
+    for (pdev, ns_arr) in sums {
+        let pcts = ns_arr.map(|ns| ((ns as f64 / dt_ns) * 100.0).clamp(0.0, 100.0) as f32);
+        out.insert(pdev, pcts);
+    }
+    out
+}
+
+fn sample_drm_fdinfo(
+    target_slots: &HashSet<String>,
+) -> (
+    HashMap<String, (u64, u64)>,
+    HashMap<(String, String, u32), u64>,
+) {
     let mut totals: HashMap<String, (u64, u64)> = HashMap::new();
+    let mut engines: HashMap<(String, String, u32), u64> = HashMap::new();
     if target_slots.is_empty() {
-        return totals;
+        return (totals, engines);
     }
     let mut seen_clients: HashSet<(String, String)> = HashSet::new();
     let Ok(procs) = fs::read_dir("/proc") else {
-        return totals;
+        return (totals, engines);
     };
     for proc_entry in procs.flatten() {
         let name = proc_entry.file_name();
@@ -1472,17 +1514,23 @@ fn sample_drm_fdinfo_memory(target_slots: &HashSet<String>) -> HashMap<String, (
             }
             let fdinfo_path = proc_entry.path().join("fdinfo").join(fd.file_name());
             if let Ok(text) = fs::read_to_string(fdinfo_path)
-                && let Some((pdev, cid, vram, shared)) = parse_drm_fdinfo(&text)
-                && target_slots.contains(&pdev)
-                && seen_clients.insert((pdev.clone(), cid))
+                && let Some(parsed) = super::gpu::parse_process_drm_fdinfo(&text)
+                && target_slots.contains(&parsed.pdev)
+                && seen_clients.insert((parsed.pdev.clone(), parsed.client_id.clone()))
             {
-                let entry = totals.entry(pdev).or_insert((0, 0));
-                entry.0 = entry.0.saturating_add(vram);
-                entry.1 = entry.1.saturating_add(shared);
+                let entry = totals.entry(parsed.pdev.clone()).or_insert((0, 0));
+                entry.0 = entry.0.saturating_add(parsed.dedicated);
+                entry.1 = entry.1.saturating_add(parsed.shared);
+                for (node, _label, ns) in parsed.engines {
+                    let e = engines
+                        .entry((parsed.pdev.clone(), parsed.client_id.clone(), node))
+                        .or_insert(0);
+                    *e = e.saturating_add(ns);
+                }
             }
         }
     }
-    totals
+    (totals, engines)
 }
 
 /// Normalizes a PCI bus ID (e.g. `"00000000:01:00.0"` -> `"0000:01:00.0"`).
@@ -1672,6 +1720,7 @@ fn sample_gpus(
     cards: &mut [DrmGpu],
     now: Instant,
     fdinfo_mem: &HashMap<String, (u64, u64)>,
+    fdinfo_util: &HashMap<String, [f32; 4]>,
 ) -> Vec<GpuStats> {
     let any_awake_nvidia = cards
         .iter()
@@ -1752,7 +1801,23 @@ fn sample_gpus(
                 stats.clock_max_mhz = read_u64(&card.dev_path.join("gt_max_freq_mhz"))
                     .or_else(|| read_u64(&card.dev_path.join("gt/gt0/rps_max_freq_mhz")))
                     .map(|v| v as f32);
-                if let Some(busy) = read_u64(&card.dev_path.join("gpu_busy_percent")) {
+                if let Some(&[u3d, ucomp, ucopy, uvid]) = card
+                    .pci_slot
+                    .as_deref()
+                    .and_then(|s| fdinfo_util.get(s))
+                {
+                    let e0 = u3d.max(ucomp);
+                    if let Some(slot) = stats.engines.get_mut(0) {
+                        *slot = e0;
+                    }
+                    if let Some(slot) = stats.engines.get_mut(1) {
+                        *slot = ucopy;
+                    }
+                    if let Some(slot) = stats.engines.get_mut(2) {
+                        *slot = uvid;
+                    }
+                    stats.util = e0.max(ucopy).max(uvid);
+                } else if let Some(busy) = read_u64(&card.dev_path.join("gpu_busy_percent")) {
                     let b = (busy as f32).clamp(0.0, 100.0);
                     stats.util = b;
                     if let Some(slot) = stats.engines.first_mut() {
@@ -2959,12 +3024,20 @@ impl HardwareSource for LinuxHardwareSource {
             .is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_secs(2))
         {
             self.gpu_changed = self.gpu_topology != gpu_topology();
+            let dt_ns = self
+                .fdinfo_at
+                .map(|t| now.saturating_duration_since(t).as_nanos() as f64);
             let slots: HashSet<String> = self
                 .gpu_cards
                 .iter()
                 .filter_map(|c| c.pci_slot.clone())
                 .collect();
-            self.cached_fdinfo = sample_drm_fdinfo_memory(&slots);
+            let (mem, cur_engines) = sample_drm_fdinfo(&slots);
+            self.cached_fdinfo = mem;
+            self.cached_fdinfo_util = dt_ns
+                .map(|dt| compute_fdinfo_engine_util(&self.prev_fdinfo_engines, &cur_engines, dt))
+                .unwrap_or_default();
+            self.prev_fdinfo_engines = cur_engines;
             self.fdinfo_at = Some(now);
         }
 
@@ -2991,7 +3064,12 @@ impl HardwareSource for LinuxHardwareSource {
                 &mut self.pci_net_names,
                 dt_io,
             ),
-            gpus: sample_gpus(&mut self.gpu_cards, now, &self.cached_fdinfo),
+            gpus: sample_gpus(
+                &mut self.gpu_cards,
+                now,
+                &self.cached_fdinfo,
+                &self.cached_fdinfo_util,
+            ),
             npus: sample_npus(&mut self.npu_devices, now),
             batteries: sample_batteries(),
             ..Default::default()
@@ -3018,6 +3096,8 @@ impl HardwareSource for LinuxHardwareSource {
         self.gpu_topology = gpu_topology();
         self.gpu_changed = false;
         self.cached_fdinfo.clear();
+        self.prev_fdinfo_engines.clear();
+        self.cached_fdinfo_util.clear();
         self.fdinfo_at = None;
         self.gpu_cards = discover_drm_gpus(self.mem_total);
     }
@@ -3539,5 +3619,31 @@ E:MEMORY_DEVICE_1_LOCATOR=DIMM 1
         assert!(!is_pci_device_suspended(&base));
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn aggregates_i915_fdinfo_engine_utilization() {
+        let slot = "0000:00:02.0".to_owned();
+        let mut prev = HashMap::new();
+        prev.insert((slot.clone(), "1".to_owned(), 0), 100_000_000);
+        prev.insert((slot.clone(), "2".to_owned(), 0), 500_000_000);
+        prev.insert((slot.clone(), "1".to_owned(), 2), 900_000_000); // regressed below
+        prev.insert((slot.clone(), "1".to_owned(), 3), 200_000_000);
+
+        let mut cur = HashMap::new();
+        // +350ms + +400ms = 750ms over 1000ms => 75%
+        cur.insert((slot.clone(), "1".to_owned(), 0), 450_000_000);
+        cur.insert((slot.clone(), "2".to_owned(), 0), 900_000_000);
+        // regressed counter should be skipped (0%)
+        cur.insert((slot.clone(), "1".to_owned(), 2), 100_000_000);
+        // +1500ms over 1000ms => clamped to 100%
+        cur.insert((slot.clone(), "1".to_owned(), 3), 1_700_000_000);
+
+        let util = compute_fdinfo_engine_util(&prev, &cur, 1_000_000_000.0);
+        let arr = util.get(&slot).expect("expected slot util");
+        assert!((arr[0] - 75.0).abs() < 0.01);
+        assert_eq!(arr[1], 0.0);
+        assert_eq!(arr[2], 0.0);
+        assert!((arr[3] - 100.0).abs() < 0.01);
     }
 }
