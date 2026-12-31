@@ -295,19 +295,20 @@ pub fn end_and_wait(
 #[cfg(target_os = "linux")]
 pub fn set_priority(
     pid: u32,
-    _create_time: crate::identity::ProcessBirthMs,
+    create_time: crate::identity::ProcessBirthMs,
     priority: Priority,
 ) -> Result<Priority, ActionError> {
-    crate::linux::actions::set_nice(pid, priority.nice())?;
+    crate::linux::actions::set_nice(pid, create_time, priority.nice())?;
     Ok(priority)
 }
 
 #[cfg(target_os = "linux")]
 pub fn set_io_priority(
     pid: u32,
-    _create_time: crate::identity::ProcessBirthMs,
+    create_time: crate::identity::ProcessBirthMs,
     priority: IoPriority,
 ) -> Result<IoPriority, ActionError> {
+    crate::linux::actions::verify(pid, create_time)?;
     crate::linux::actions::set_io_priority(pid, priority)?;
     Ok(crate::linux::actions::get_io_priority(pid).unwrap_or(priority))
 }
@@ -324,13 +325,14 @@ pub fn set_memory_priority(
 #[cfg(target_os = "linux")]
 pub fn set_cores(
     pid: u32,
-    _create_time: crate::identity::ProcessBirthMs,
+    create_time: crate::identity::ProcessBirthMs,
     change: &CoreChange,
 ) -> Result<CoreLimits, ActionError> {
     let limits = CoreLimits {
         affinity: change.affinity.clone().unwrap_or_default(),
         sets: change.sets.clone().unwrap_or_default(),
     };
+    crate::linux::actions::verify(pid, create_time)?;
     crate::linux::actions::set_affinity(pid, &limits)?;
     Ok(crate::linux::actions::get_affinity(pid).unwrap_or(limits))
 }
@@ -361,9 +363,11 @@ pub fn terminate_tree_with<E: From<ActionError>>(
     classify_error: impl Fn(&E) -> (bool, bool),
 ) -> Result<TreeKillReport, E> {
     let mut report = TreeKillReport::default();
+    let _root = crate::linux::actions::checked_fd(pid, create_time)?;
     let order = crate::linux::actions::descendants_post_order(pid);
-    for child in order {
-        match terminate_one(child, create_time) {
+    crate::linux::actions::verify(pid, create_time)?;
+    for (child, birth) in order {
+        match terminate_one(child, birth) {
             Ok(()) => report.terminated += 1,
             Err(err) => {
                 let (not_found, denied) = classify_error(&err);

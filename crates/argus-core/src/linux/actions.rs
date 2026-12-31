@@ -3,6 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
@@ -54,31 +55,12 @@ fn check_not_protected(pid: u32) -> Result<(), ActionError> {
     if pid <= 1 {
         return Err(ActionError::DesktopShell);
     }
-    let comm = fs::read_to_string(format!("/proc/{pid}/comm")).unwrap_or_default();
+    let comm = fs::read_to_string(format!("/proc/{pid}/comm"))
+        .map_err(|_| ActionError::CriticalityUnknown)?;
     if is_protected_session_process(pid, comm.trim()) {
         return Err(ActionError::DesktopShell);
     }
     Ok(())
-}
-
-fn pkexec_kill(pids: &[u32], sig_flag: &str) -> Result<(), ActionError> {
-    if pids.is_empty() {
-        return Ok(());
-    }
-    let pid_args: Vec<String> = pids.iter().map(u32::to_string).collect();
-    let out = Command::new("pkexec")
-        .arg("kill")
-        .arg(sig_flag)
-        .args(&pid_args)
-        .output()
-        .map_err(|_| ActionError::Failed)?;
-    if out.status.success() {
-        Ok(())
-    } else if matches!(out.status.code(), Some(126 | 127)) {
-        Err(ActionError::AccessDenied)
-    } else {
-        Err(ActionError::Failed)
-    }
 }
 
 fn map_errno(errno: i32) -> ActionError {
@@ -89,67 +71,151 @@ fn map_errno(errno: i32) -> ActionError {
     }
 }
 
-fn send_signal(pid: u32, sig: libc::c_int) -> Result<(), ActionError> {
-    if pid == 0 {
-        return Err(ActionError::AccessDenied);
+fn last_error() -> ActionError {
+    map_errno(
+        std::io::Error::last_os_error()
+            .raw_os_error()
+            .unwrap_or(libc::EIO),
+    )
+}
+
+fn birth(ticks: u64, boot: u64) -> ProcessBirthMs {
+    super::process::birth_ms_from_ticks(boot, ticks, super::process::clk_tck())
+}
+
+pub(crate) fn verify(pid: u32, expected: ProcessBirthMs) -> Result<(), ActionError> {
+    if pid <= 1 || pid > i32::MAX as u32 || pid == std::process::id() {
+        return Err(ActionError::Refused);
     }
-    let rc = unsafe { libc::kill(pid as libc::pid_t, sig) };
-    if rc == 0 {
+    let text =
+        fs::read_to_string(format!("/proc/{pid}/stat")).map_err(|_| ActionError::NotFound)?;
+    let stat = super::process::parse_proc_pid_stat(&text).ok_or(ActionError::NotFound)?;
+    if expected.0 <= 0
+        || stat.starttime_ticks == 0
+        || stat.pid != pid
+        || birth(stat.starttime_ticks, super::system::read_boot_time_secs()) != expected
+    {
+        return Err(ActionError::NotFound);
+    }
+    Ok(())
+}
+
+// Open first so a PID recycled after verification never receives our signal.
+pub(crate) fn checked_fd(pid: u32, expected: ProcessBirthMs) -> Result<OwnedFd, ActionError> {
+    if pid <= 1 || pid > i32::MAX as u32 {
+        return Err(ActionError::Refused);
+    }
+    let raw = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0u32) };
+    if raw < 0 {
+        return Err(last_error());
+    }
+    // SAFETY: pidfd_open returned a new descriptor owned by this call.
+    let fd = unsafe { OwnedFd::from_raw_fd(raw as i32) };
+    verify(pid, expected)?;
+    check_not_protected(pid)?;
+    Ok(fd)
+}
+
+fn signal(fd: &OwnedFd, sig: i32) -> Result<(), ActionError> {
+    let rc = unsafe {
+        libc::syscall(
+            libc::SYS_pidfd_send_signal,
+            fd.as_raw_fd(),
+            sig,
+            std::ptr::null::<libc::siginfo_t>(),
+            0u32,
+        )
+    };
+    if rc == 0 { Ok(()) } else { Err(last_error()) }
+}
+
+// Repeat all checks after the authorization dialog. Never delegate a bare PID to kill/renice.
+fn elevate(pid: u32, expected: ProcessBirthMs, op: &str, value: i32) -> Result<(), ActionError> {
+    let exe = std::env::current_exe().map_err(|_| ActionError::Failed)?;
+    let status = Command::new("/usr/bin/pkexec")
+        .arg(exe)
+        .args([
+            "--argus-process-action",
+            op,
+            &pid.to_string(),
+            &expected.0.to_string(),
+            &value.to_string(),
+        ])
+        .status()
+        .map_err(|_| ActionError::AccessDenied)?;
+    match status.code() {
+        Some(0) => Ok(()),
+        Some(3) => Err(ActionError::NotFound),
+        _ => Err(ActionError::AccessDenied),
+    }
+}
+
+pub fn run_process_action(args: &[String]) -> Result<(), ActionError> {
+    let [op, pid, expected, value] = args else {
+        return Err(ActionError::Refused);
+    };
+    let pid = pid.parse().map_err(|_| ActionError::Refused)?;
+    let expected = ProcessBirthMs(expected.parse().map_err(|_| ActionError::Refused)?);
+    let value = value.parse::<i32>().map_err(|_| ActionError::Refused)?;
+    let fd = checked_fd(pid, expected)?;
+    match (op.as_str(), value) {
+        ("signal", libc::SIGTERM | libc::SIGKILL | libc::SIGCONT | libc::SIGSTOP) => {
+            signal(&fd, value)
+        }
+        ("nice", -20..=19) => apply_nice(pid, value),
+        _ => Err(ActionError::Refused),
+    }
+}
+
+fn send_signal(pid: u32, expected: ProcessBirthMs, sig: i32) -> Result<OwnedFd, ActionError> {
+    let fd = checked_fd(pid, expected)?;
+    match signal(&fd, sig) {
+        Err(ActionError::AccessDenied) if !crate::privilege::is_elevated() => {
+            elevate(pid, expected, "signal", sig)?
+        }
+        other => other?,
+    }
+    Ok(fd)
+}
+
+pub fn terminate(pid: u32, expected: ProcessBirthMs, force: bool) -> Result<(), ActionError> {
+    send_signal(
+        pid,
+        expected,
+        if force { libc::SIGKILL } else { libc::SIGTERM },
+    )
+    .map(drop)
+}
+
+pub fn set_suspended(pid: u32, expected: ProcessBirthMs, suspend: bool) -> Result<(), ActionError> {
+    send_signal(
+        pid,
+        expected,
+        if suspend {
+            libc::SIGSTOP
+        } else {
+            libc::SIGCONT
+        },
+    )
+    .map(drop)
+}
+
+fn apply_nice(pid: u32, nice: i32) -> Result<(), ActionError> {
+    if unsafe { libc::setpriority(libc::PRIO_PROCESS, pid, nice) } == 0 {
         Ok(())
     } else {
-        let errno = std::io::Error::last_os_error()
-            .raw_os_error()
-            .unwrap_or(libc::EIO);
-        Err(map_errno(errno))
+        Err(last_error())
     }
 }
 
-pub fn terminate(pid: u32, _expected: ProcessBirthMs, force: bool) -> Result<(), ActionError> {
-    check_not_protected(pid)?;
-    let sig = if force { libc::SIGKILL } else { libc::SIGTERM };
-    match send_signal(pid, sig) {
+pub fn set_nice(pid: u32, expected: ProcessBirthMs, nice: i32) -> Result<(), ActionError> {
+    let _fd = checked_fd(pid, expected)?;
+    let nice = nice.clamp(-20, 19);
+    match apply_nice(pid, nice) {
         Err(ActionError::AccessDenied) if !crate::privilege::is_elevated() => {
-            pkexec_kill(&[pid], if force { "-KILL" } else { "-TERM" })
+            elevate(pid, expected, "nice", nice)
         }
         other => other,
-    }
-}
-
-pub fn set_suspended(pid: u32, _expected: ProcessBirthMs, suspend: bool) -> Result<(), ActionError> {
-    check_not_protected(pid)?;
-    let sig = if suspend { libc::SIGSTOP } else { libc::SIGCONT };
-    match send_signal(pid, sig) {
-        Err(ActionError::AccessDenied) if !crate::privilege::is_elevated() => {
-            pkexec_kill(&[pid], if suspend { "-STOP" } else { "-CONT" })
-        }
-        other => other,
-    }
-}
-
-pub fn set_nice(pid: u32, nice: i32) -> Result<(), ActionError> {
-    let clamped = nice.clamp(-20, 19);
-    let rc = unsafe { libc::setpriority(libc::PRIO_PROCESS, pid as libc::id_t, clamped) };
-    if rc == 0 {
-        Ok(())
-    } else {
-        let errno = std::io::Error::last_os_error()
-            .raw_os_error()
-            .unwrap_or(libc::EIO);
-        let err = map_errno(errno);
-        if err == ActionError::AccessDenied && !crate::privilege::is_elevated() {
-            let out = Command::new("pkexec")
-                .args(["renice", "-n", &clamped.to_string(), "-p", &pid.to_string()])
-                .output()
-                .map_err(|_| ActionError::Failed)?;
-            if out.status.success() {
-                return Ok(());
-            }
-            if matches!(out.status.code(), Some(126 | 127)) {
-                return Err(ActionError::AccessDenied);
-            }
-            return Err(ActionError::Failed);
-        }
-        Err(err)
     }
 }
 
@@ -166,9 +232,8 @@ pub fn set_affinity(pid: u32, limits: &CoreLimits) -> Result<(), ActionError> {
             }
         }
     }
-    let rc = unsafe {
-        libc::sched_setaffinity(pid as libc::pid_t, std::mem::size_of_val(&set), &set)
-    };
+    let rc =
+        unsafe { libc::sched_setaffinity(pid as libc::pid_t, std::mem::size_of_val(&set), &set) };
     if rc == 0 {
         Ok(())
     } else {
@@ -210,9 +275,8 @@ pub fn set_io_priority(pid: u32, priority: IoPriority) -> Result<(), ActionError
 }
 
 pub fn get_io_priority(pid: u32) -> Option<IoPriority> {
-    let raw = unsafe {
-        libc::syscall(libc::SYS_ioprio_get, IOPRIO_WHO_PROCESS, pid as libc::c_int)
-    };
+    let raw =
+        unsafe { libc::syscall(libc::SYS_ioprio_get, IOPRIO_WHO_PROCESS, pid as libc::c_int) };
     if raw < 0 {
         return None;
     }
@@ -250,31 +314,21 @@ pub fn get_affinity(pid: u32) -> Result<CoreLimits, ActionError> {
 }
 
 pub fn end_and_wait(targets: &[(u32, ProcessBirthMs)], wait: Duration) -> usize {
-    let mut sent = 0usize;
-    let mut pending = Vec::new();
-    let mut denied_pids = Vec::new();
-    for &(pid, _birth) in targets {
-        if check_not_protected(pid).is_err() {
-            continue;
-        }
-        match send_signal(pid, libc::SIGKILL) {
-            Ok(()) => {
-                sent += 1;
-                pending.push(pid);
-            }
-            Err(ActionError::AccessDenied) if !crate::privilege::is_elevated() => {
-                denied_pids.push(pid);
-            }
-            _ => {}
-        }
-    }
-    if !denied_pids.is_empty() && pkexec_kill(&denied_pids, "-KILL").is_ok() {
-        sent += denied_pids.len();
-        pending.extend(denied_pids);
-    }
+    let mut pending: Vec<_> = targets
+        .iter()
+        .filter_map(|&(pid, b)| send_signal(pid, b, libc::SIGKILL).ok())
+        .collect();
+    let sent = pending.len();
     let deadline = Instant::now() + wait;
     while !pending.is_empty() && Instant::now() < deadline {
-        pending.retain(|&pid| fs::metadata(format!("/proc/{pid}")).is_ok());
+        pending.retain(|fd| {
+            let mut poll = libc::pollfd {
+                fd: fd.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            unsafe { libc::poll(&mut poll, 1, 0) == 0 }
+        });
         if !pending.is_empty() {
             std::thread::sleep(Duration::from_millis(20));
         }
@@ -283,7 +337,9 @@ pub fn end_and_wait(targets: &[(u32, ProcessBirthMs)], wait: Duration) -> usize 
 }
 
 /// Lists all descendant PIDs of `root_pid` in post-order (children first).
-pub fn descendants_post_order(root_pid: u32) -> Vec<u32> {
+pub fn descendants_post_order(root_pid: u32) -> Vec<(u32, ProcessBirthMs)> {
+    let mut births = HashMap::new();
+    let boot = super::system::read_boot_time_secs();
     let mut children: HashMap<u32, Vec<u32>> = HashMap::new();
     if let Ok(entries) = fs::read_dir("/proc") {
         for entry in entries.flatten() {
@@ -295,6 +351,7 @@ pub fn descendants_post_order(root_pid: u32) -> Vec<u32> {
             if let Ok(text) = fs::read_to_string(entry.path().join("stat"))
                 && let Some(stat) = super::process::parse_proc_pid_stat(&text)
             {
+                births.insert(stat.pid, birth(stat.starttime_ticks, boot));
                 children.entry(stat.ppid).or_default().push(stat.pid);
             }
         }
@@ -319,11 +376,45 @@ pub fn descendants_post_order(root_pid: u32) -> Vec<u32> {
     }
     visit(root_pid, &children, &mut visited, &mut order);
     order
+        .into_iter()
+        .filter_map(|pid| Some((pid, *births.get(&pid)?)))
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn refuses_stale_birth_and_checks_live_pidfd() {
+        let mut child = Command::new("/usr/bin/sleep").arg("5").spawn().unwrap();
+        let pid = child.id();
+        let (_, b) = descendants_post_order(pid).pop().unwrap();
+        assert!(matches!(
+            checked_fd(pid, ProcessBirthMs(b.0 + 1)),
+            Err(ActionError::NotFound)
+        ));
+        assert!(verify(pid, ProcessBirthMs(0)).is_err());
+        let stale = [
+            "signal".to_owned(),
+            pid.to_string(),
+            (b.0 + 1).to_string(),
+            libc::SIGTERM.to_string(),
+        ];
+        assert!(matches!(
+            run_process_action(&stale),
+            Err(ActionError::NotFound)
+        ));
+        assert_eq!(
+            end_and_wait(&[(pid, ProcessBirthMs(b.0 + 1))], Duration::ZERO),
+            0
+        );
+        let fd = checked_fd(pid, b).unwrap();
+        signal(&fd, 0).unwrap();
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(signal(&fd, 0).is_err());
+    }
 
     #[test]
     fn reads_current_process_io_priority() {

@@ -163,7 +163,7 @@ struct PrevSample {
     first_seen: Instant,
 }
 
-fn clk_tck() -> u64 {
+pub(super) fn clk_tck() -> u64 {
     let v = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
     if v > 0 { v as u64 } else { 100 }
 }

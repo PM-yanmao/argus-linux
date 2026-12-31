@@ -1245,9 +1245,7 @@ fn discover_drm_gpus(mem_total: u64) -> Vec<DrmGpu> {
             ];
         } else if is_nvidia {
             engines = vec![
-                "3D".to_owned(),
-                "CUDA".to_owned(),
-                "Copy".to_owned(),
+                "GPU".to_owned(),
                 "Video Encode".to_owned(),
                 "Video Decode".to_owned(),
             ];
@@ -1327,9 +1325,7 @@ fn discover_drm_gpus(mem_total: u64) -> Vec<DrmGpu> {
                 dedicated_total: row.mem_total,
                 shared_total: 0,
                 engines: vec![
-                    "3D".to_owned(),
-                    "CUDA".to_owned(),
-                    "Copy".to_owned(),
+                    "GPU".to_owned(),
                     "Video Encode".to_owned(),
                     "Video Decode".to_owned(),
                 ],
@@ -1342,7 +1338,20 @@ fn discover_drm_gpus(mem_total: u64) -> Vec<DrmGpu> {
             is_nvidia: true,
         });
     }
+    if let Ok(mut mapping) = NVIDIA_LUIDS.lock() {
+        *mapping = Some(nv_discovery_rows.iter().filter_map(|row| {
+            if row.bus_id.is_empty() || row.index == usize::MAX { return None; }
+            let card = gpus.iter().find(|c| c.is_nvidia && c.pci_slot.as_ref() == Some(&row.bus_id))?;
+            Some((row.index, card.luid))
+        }).collect());
+    }
     gpus
+}
+
+static NVIDIA_LUIDS: std::sync::Mutex<Option<HashMap<usize,u64>>> = std::sync::Mutex::new(None);
+
+pub(super) fn nvidia_luids() -> HashMap<usize,u64> {
+    NVIDIA_LUIDS.lock().ok().and_then(|map| map.clone()).unwrap_or_default()
 }
 
 /// Computes active utilization % from monotonically increasing idle residency ms.
@@ -1495,8 +1504,9 @@ pub fn parse_amdgpu_dpm_clocks(text: &str) -> (Option<f32>, Option<f32>) {
     (cur, max)
 }
 
-#[derive(Debug, Default, PartialEq)]
+#[derive(Debug, Default, PartialEq, Clone)]
 struct NvidiaSmiRow {
+    index: usize,
     bus_id: String,
     name: String,
     driver_version: String,
@@ -1541,6 +1551,7 @@ fn parse_nvidia_smi_csv(text: &str) -> Vec<NvidiaSmiRow> {
                 return None;
             }
             Some(NvidiaSmiRow {
+                index: cols.get(18).and_then(|v| v.trim().parse().ok()).unwrap_or(usize::MAX),
                 bus_id: normalize_pci_bus_id(cols[0]),
                 name: cols[1].trim().to_owned(),
                 driver_version: cols[2].trim().to_owned(),
@@ -1575,6 +1586,7 @@ fn query_nvidia_smi() -> Vec<NvidiaSmiRow> {
         return rows
             .into_iter()
             .map(|r| NvidiaSmiRow {
+                index: r.index,
                 bus_id: r.bus_id,
                 name: r.name,
                 driver_version: r.driver_version,
@@ -1596,54 +1608,15 @@ fn query_nvidia_smi() -> Vec<NvidiaSmiRow> {
             })
             .collect();
     }
-    let Ok(out) = Command::new("nvidia-smi")
-        .args([
-            "--query-gpu=pci.bus_id,name,driver_version,utilization.gpu,utilization.memory,utilization.encoder,utilization.decoder,memory.used,memory.total,temperature.gpu,fan.speed,power.draw,power.limit,clocks.gr,clocks.max.gr,clocks.mem,pcie.link.gen.current,pcie.link.width.current",
+    let Some(text) = super::gpu::smi(&[
+            "--query-gpu=pci.bus_id,name,driver_version,utilization.gpu,utilization.memory,utilization.encoder,utilization.decoder,memory.used,memory.total,temperature.gpu,fan.speed,power.draw,power.limit,clocks.gr,clocks.max.gr,clocks.mem,pcie.link.gen.current,pcie.link.width.current,index",
             "--format=csv,noheader,nounits",
-        ])
-        .output()
-    else {
-        return Vec::new();
-    };
-    if !out.status.success() {
-        return Vec::new();
-    }
-    parse_nvidia_smi_csv(&String::from_utf8_lossy(&out.stdout))
+        ]) else { return Vec::new() };
+    parse_nvidia_smi_csv(&text)
 }
 
-pub fn split_nvidia_sm_engines(
-    gpu_util: f32,
-    pmon_rows: &[super::gpu::NvidiaPmonRow],
-    gpu_idx: usize,
-) -> (f32, f32) {
-    let mut has_compute = false;
-    let mut has_gfx = false;
-    let mut cuda_sum = 0u32;
-    let mut gfx_sum = 0u32;
-    for r in pmon_rows.iter().filter(|r| r.gpu_idx == gpu_idx) {
-        if r.is_compute {
-            has_compute = true;
-            cuda_sum = cuda_sum.saturating_add(r.sm_pct);
-        }
-        if r.is_graphics {
-            has_gfx = true;
-            if !r.is_compute {
-                gfx_sum = gfx_sum.saturating_add(r.sm_pct);
-            }
-        }
-    }
-    let cuda_f = cuda_sum.min(100) as f32;
-    let gfx_f = gfx_sum.min(100) as f32;
-    if has_compute && !has_gfx {
-        (0.0, cuda_f.max(gpu_util).clamp(0.0, 100.0))
-    } else if has_compute && has_gfx {
-        (
-            gfx_f.max((gpu_util - cuda_f).max(0.0)).clamp(0.0, 100.0),
-            cuda_f.clamp(0.0, 100.0),
-        )
-    } else {
-        (gpu_util.clamp(0.0, 100.0), 0.0)
-    }
+fn nvidia_engines(row: &NvidiaSmiRow) -> [f32; 3] {
+    [row.util, row.enc_util, row.dec_util]
 }
 
 fn sample_gpus(
@@ -1652,17 +1625,12 @@ fn sample_gpus(
     fdinfo_mem: &HashMap<String, (u64, u64)>,
 ) -> Vec<GpuStats> {
     let any_nvidia = cards.iter().any(|c| c.is_nvidia);
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<super::gpu::Snapshot<NvidiaSmiRow>>> = std::sync::OnceLock::new();
     let nvidia_rows = if any_nvidia {
-        query_nvidia_smi()
+        super::gpu::snapshot(&CACHE, std::time::Duration::from_millis(500), query_nvidia_smi)
     } else {
         Vec::new()
     };
-    let nvidia_pmon = if any_nvidia {
-        super::gpu::cached_nvidia_pmon()
-    } else {
-        Vec::new()
-    };
-    let mut nv_idx = 0usize;
 
     cards
         .iter_mut()
@@ -1859,29 +1827,9 @@ fn sample_gpus(
                     .pci_slot
                     .as_deref()
                     .and_then(|s| nvidia_rows.iter().find(|r| r.bus_id == s))
-                    .or_else(|| nvidia_rows.get(nv_idx))
             {
-                let cur_nv_idx = nv_idx;
-                nv_idx += 1;
-                let (util_3d, util_cuda) =
-                    split_nvidia_sm_engines(row.util, &nvidia_pmon, cur_nv_idx);
-                let copy_util = row.mem_util.unwrap_or(0.0);
-                stats.util = util_3d.max(util_cuda).max(row.enc_util).max(row.dec_util);
-                if let Some(slot) = stats.engines.get_mut(0) {
-                    *slot = util_3d;
-                }
-                if let Some(slot) = stats.engines.get_mut(1) {
-                    *slot = util_cuda;
-                }
-                if let Some(slot) = stats.engines.get_mut(2) {
-                    *slot = copy_util;
-                }
-                if let Some(slot) = stats.engines.get_mut(3) {
-                    *slot = row.enc_util;
-                }
-                if let Some(slot) = stats.engines.get_mut(4) {
-                    *slot = row.dec_util;
-                }
+                stats.util = row.util;
+                stats.engines = nvidia_engines(row).to_vec();
                 stats.util_source = GpuUtilSource::Nvml;
                 stats.dedicated_used = row.mem_used;
                 if row.mem_total > 0 && card.info.dedicated_total == 0 {
@@ -3421,56 +3369,24 @@ E:MEMORY_DEVICE_1_LOCATOR=DIMM 1
     }
 
     #[test]
-    fn parses_rtx_5060_ti_float_temp_and_splits_sm_engines() {
-        let csv = "00000000:2E:00.0, NVIDIA GeForce RTX 5060 Ti, 620.85.02, 0, 1, 0, 0, 2, 8151, 22.51, 0, 4.78, 180.00, 195, 3105, 405, 1, 4\n";
+    fn parses_rtx_5060_ti_float_temp_and_device_index() {
+        let csv = "00000000:2E:00.0, NVIDIA GeForce RTX 5060 Ti, 620.85.02, 0, 1, 0, 0, 2, 8151, 22.51, 0, 4.78, 180.00, 195, 3105, 405, 1, 4, 2\n";
         let rows = parse_nvidia_smi_csv(csv);
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].bus_id, "0000:2e:00.0");
         assert_eq!(rows[0].temp, Some(22.51));
         assert_eq!(rows[0].mem_total, 8151 * 1024 * 1024);
 
-        use super::super::gpu::NvidiaPmonRow;
-        // Idle
-        assert_eq!(split_nvidia_sm_engines(0.0, &[], 0), (0.0, 0.0));
-        // Pure CUDA compute
-        let cuda_only = [NvidiaPmonRow {
-            gpu_idx: 0,
-            pid: 100,
-            is_compute: true,
-            is_graphics: false,
-            sm_pct: 60,
+        assert_eq!(rows[0].index, 2);
+        assert_eq!(nvidia_engines(&rows[0]), [0.0; 3]);
+    }
+
+    #[test]
+    fn memory_activity_is_not_a_copy_engine() {
+        let row = NvidiaSmiRow {
+            util: 41.0, mem_util: Some(99.0), enc_util: 13.0, dec_util: 7.0,
             ..Default::default()
-        }];
-        assert_eq!(split_nvidia_sm_engines(85.0, &cuda_only, 0), (0.0, 85.0));
-        // Pure 3D graphics
-        let gfx_only = [NvidiaPmonRow {
-            gpu_idx: 0,
-            pid: 200,
-            is_compute: false,
-            is_graphics: true,
-            sm_pct: 40,
-            ..Default::default()
-        }];
-        assert_eq!(split_nvidia_sm_engines(45.0, &gfx_only, 0), (45.0, 0.0));
-        // Mixed 3D + CUDA
-        let mixed = [
-            NvidiaPmonRow {
-                gpu_idx: 0,
-                pid: 100,
-                is_compute: true,
-                is_graphics: false,
-                sm_pct: 35,
-                ..Default::default()
-            },
-            NvidiaPmonRow {
-                gpu_idx: 0,
-                pid: 200,
-                is_compute: false,
-                is_graphics: true,
-                sm_pct: 20,
-                ..Default::default()
-            },
-        ];
-        assert_eq!(split_nvidia_sm_engines(80.0, &mixed, 0), (45.0, 35.0));
+        };
+        assert_eq!(nvidia_engines(&row), [41.0, 13.0, 7.0]);
     }
 }

@@ -16,7 +16,7 @@
 
 </div>
 
-本项目是 [Ray-lea/Argus](https://github.com/Ray-lea/Argus)（`v0.10.1`）的社区 **Linux 移植版本**，完整保留了原版的原生 GPUI 界面与交互体验，并将数据采集、系统集成、权限控制与打包方式适配到了 Linux 桌面环境（Wayland / X11）。
+本项目是 [Ray-lea/Argus](https://github.com/Ray-lea/Argus)（`v0.10.1`）的社区 **Linux 移植版本**，沿用上游的 GPUI 界面与主要交互，并将数据采集、系统集成、权限控制与打包方式适配到了 Linux 桌面环境（Wayland / X11）。
 
 > **声明 / Notice**：本项目为非官方社区移植版本，原版版权归 [Ray-lea](https://github.com/Ray-lea) 及 Argus 贡献者所有。本项目遵循与上游一致的 **[AGPL-3.0-or-later](LICENSE)** 协议开源分发。  
 > Linux 移植相关的问题与反馈请在[本仓库 Issues](https://github.com/PM-yanmao/argus-linux/issues) 提交，请勿向上游仓库 `Ray-lea/Argus` 反馈。
@@ -35,7 +35,7 @@
   - **GPU**：
     - **Intel**（`xe` / `i915`）：GT 利用率、频率、共享显存、RAPL 核显功耗及 `/proc/<pid>/fdinfo` 进程级归因。
     - **AMD**（`amdgpu`）：`3D` / `Compute` / `Copy` / `Video` 4 引擎、`pp_dpm_sclk` / `pp_dpm_mclk` 频率、`edge` / `junction` / `mem` 温度、PWM 风扇转速及 `fdinfo` 归因。
-    - **NVIDIA**（`nvidia` 专有驱动 / `nouveau`）：优先直接通过 `dlopen("libnvidia-ml.so.1")` 读取 **NVML**（零子进程开销，不可用时自动回退 `nvidia-smi`），提供 **`3D` / `CUDA` / `Copy` / `Video Encode` / `Video Decode`** 5 引擎、显存带宽、风扇与 PCIe 代际/通道信息，并动态解析 `nvidia-smi pmon`（兼容 Blackwell 620.x 新增的 `jpg`/`ofa` 列）进行进程级显存与 CUDA/3D 归因。
+    - **NVIDIA 专有驱动**：通过 NVML 读取整卡利用率、视频编码和解码负载、显存活动率、温度与功耗。NVML 不可用时尝试 `nvidia-smi`，进程级数据来自 `nvidia-smi pmon`。
   - **NPU**：支持 Intel（`intel_vpu`）与 AMD（`amdxdna`）加速器的利用率、频率、显存占用、驱动版本与电源状态。
   - **内存 / 磁盘 / 网卡**：SMBIOS / udev DMI / SPD5118 内存识别、`zram` 压缩内存与内核 Slab；NVMe/SATA 读写速率与温度；`pci.ids` 硬件型号与子系统识别、`getifaddrs` IPv4/IPv6 与 `iw` Wi-Fi 链路速率。
 - **系统服务、启动项、连接与历史**：
@@ -43,7 +43,8 @@
   - XDG 自启动项管理（`~/.config/autostart` 与 `/etc/xdg/autostart`）。
   - 网络连接与端口查询（`/proc/net/*` 关联 PID）、文件占用排查（`/proc/<pid>/{fd,cwd}`）。
   - 30 天本地历史记录回溯与图表分析。
-- **按需提权**：日常无需以 root 运行整个 GUI；结束/挂起/调整其他用户进程遇到权限不足时自动通过 `pkexec kill` / `pkexec renice` 单次提权。设置页同时保留「以管理员权限重启」按钮（`pkexec`，无则回退 `sudo -n`）。
+- **进程身份校验**：结束、挂起和恢复前核对进程启动时间，通过 pidfd 发送信号。结束进程树时逐个核对父子进程。目标已退出或身份不符时跳过。
+- **按需提权**：发送信号或调整 nice 值遇到权限不足时，通过 `pkexec` 调用 Argus 的单次操作入口，授权后再次核验目标。日常使用无需以 root 启动界面。
 
 ---
 
@@ -80,7 +81,7 @@ chmod +x ./Argus-Linux-*.AppImage
 
 ### 系统要求
 
-- Linux x86_64（Wayland 或 X11 桌面环境）
+- Linux x86_64（Wayland 或 X11 桌面环境）。进程信号操作需要支持 pidfd 的内核（Linux 5.3+），不支持时拒绝操作。
 - 可选：`polkit`（图形提权弹窗与服务控制）、`iw`（Wi-Fi 链路速率）、NVIDIA 专有驱动（`libnvidia-ml.so.1` / `nvidia-smi`）
 
 ### 已实测硬件与环境
@@ -90,17 +91,40 @@ chmod +x ./Argus-Linux-*.AppImage
 | Fedora KDE Plasma（Wayland） | ✅ 实机验证（托盘、无边框窗口、应用图标、滚动、提权） |
 | Intel Core Ultra（Series 3）+ Arc 核显（`xe`） | ✅ 实机验证（`3D` / `Video` 引擎、频率、功耗、`fdinfo`） |
 | Intel NPU（`intel_vpu`） | ✅ 实机验证（利用率、频率、显存、驱动、电源状态） |
-| NVIDIA GeForce RTX 5060 Ti（Blackwell，驱动 `620.85.02`） | ✅ 实机验证（NVML 直连、5 引擎 `3D`/`CUDA`/`Copy`/`Video Encode`/`Video Decode`、`pmon`） |
+| NVIDIA GeForce RTX 5060 Ti（Blackwell，驱动 `620.85.02`） | 已核对 NVML 和 `nvidia-smi` 数据源，混合负载及多卡欢迎反馈 |
 | AMD 核显/独显（`amdgpu`）/ AMD NPU（`amdxdna`） | ⚠️ 已按内核接口实现，尚未真机测试，欢迎提交反馈 |
 | GNOME / X11 桌面环境 | ⚠️ 已支持基础运行，无边框窗口与阴影细节欢迎实测反馈 |
+
+### 怎么读 NVIDIA 图表
+
+| 读数 | 含义 |
+| --- | --- |
+| GPU | 驱动报告的整卡 GPU 活跃率。图形和计算可能同时运行，不拆成 3D 与 CUDA 两条曲线。 |
+| Video Encode / Decode | 硬件视频编码和解码单元的负载，独立于 GPU 活跃率。 |
+| 显存活动率 | 采样期间显存正在读写的时间占比，与显存容量占用率、Copy 引擎负载不同。 |
+| 进程 SM | `pmon` 报告的流式多处理器活动。混合图形与计算进程只计一次。不同采样窗口的进程读数不能相加还原整卡曲线。 |
+
+常规刷新在后台采样。第一次打开页面时数据可能尚未到达。命令行采集依赖 `nvidia-smi` 和 GNU coreutils 的 `/usr/bin/timeout`，超时或驱动无响应时会停止沿用旧样本。部分不支持的读数在当前图表中仍可能显示为 0。
 
 ### 已知限制
 
 - Linux 普通权限下不提供每进程网络流量（需要 root + eBPF/Netlink），因此相关列显示 `—`。
 - 其他用户进程的 `/proc/<pid>/io` 在非 root 下不可读，相关列显示 `—`。
-- GPU 默认采用与上游一致的「智能显示」（仅展示最近活跃引擎，全空闲时只显示 `3D`）；可在 GPU 图表右上角手动切换显示全部引擎与网格/聚焦/按行布局。
+- GPU 默认采用与上游一致的「智能显示」（仅展示最近活跃引擎，全空闲时只显示首个引擎）；可在 GPU 图表右上角手动切换显示全部引擎与网格/聚焦/按行布局。
 
 ---
+
+## 参与实测 / Testing
+
+欢迎在[本仓库 Issues](https://github.com/PM-yanmao/argus-linux/issues) 反馈。请附版本号、安装方式、发行版、内核、桌面环境、Wayland/X11、GPU 和驱动版本，以及复现步骤。截图和日志请先遮盖用户名、进程参数等隐私信息。
+
+- **睡眠唤醒**：记录唤醒前后的 GPU 和 NPU 图表，检查负载变化时曲线能否恢复更新。
+- **多显卡**：只给一张卡施加负载，按 PCI 地址核对读数，尤其欢迎 AMD、混合显卡和外接显卡反馈。
+- **NVIDIA**：可运行以下命令对照趋势。采样时刻不同，瞬时值可能有差异。
+
+```bash
+nvidia-smi --query-gpu=index,pci.bus_id,utilization.gpu,utilization.memory,utilization.encoder,utilization.decoder --format=csv -l 1
+```
 
 ## 从源码构建与打包 / Building from Source
 
@@ -136,7 +160,9 @@ cargo test -p argus-view-logic --lib
 
 ## English Summary
 
-This is an unofficial Linux port of **[Ray-lea/Argus](https://github.com/Ray-lea/Argus)** (`v0.10.1`), preserving the native GPUI UI while replacing Windows-only backends with Linux `/proc`, `/sys`, `hwmon`, `powercap`, `drm`/`fdinfo`, `accel`, direct **NVML** (`libnvidia-ml.so.1` with `nvidia-smi` fallback and 5 NVIDIA engines including `CUDA`), `systemd`, `StatusNotifierItem` tray, desktop/session manager termination protection, and on-demand `pkexec` escalation.
+This community port of [Ray-lea/Argus](https://github.com/Ray-lea/Argus) v0.10.1 brings the GPUI interface to Linux with KDE tray integration, systemd controls and Intel, AMD and NVIDIA monitoring. Signal operations require pidfd support and verify the process start time again after polkit authorization.
+
+NVIDIA charts show driver-reported GPU, video encode and video decode activity. Memory activity measures time spent reading or writing memory. Per-process SM usage comes from `nvidia-smi pmon`. We welcome reports on mixed GPU systems, suspend/resume and GNOME Wayland.
 
 - Prebuilt `.rpm` (Fedora), `.deb` (Debian/Ubuntu), and `.AppImage` packages are automatically built and attached to [Releases](https://github.com/PM-yanmao/argus-linux/releases).
 - Package and binary name: **`argus-taskmanager`** (to avoid conflicting with Fedora's existing `argus` package).

@@ -968,6 +968,12 @@ where
                 } else {
                     None
                 };
+                // Linux pmon SM samples cover a different interval and can overlap.
+                // Never replace a direct device reading with their sum.
+                #[cfg(target_os = "linux")]
+                if matches!(hardware.gpus[i].util_source, crate::hardware::GpuUtilSource::Nvml) {
+                    continue;
+                }
                 hardware.gpus[i].include_process_engine(engine, util);
             }
         }

@@ -105,10 +105,12 @@ pub fn parse_nvidia_pmon(text: &str) -> Vec<NvidiaPmonRow> {
             continue;
         }
         let cols: Vec<&str> = trimmed.split_whitespace().collect();
-        let max_req = [col_gpu, col_pid, col_type, col_sm, col_mem, col_enc, col_dec, col_fb]
-            .into_iter()
-            .max()
-            .unwrap_or(7);
+        let max_req = [
+            col_gpu, col_pid, col_type, col_sm, col_mem, col_enc, col_dec, col_fb,
+        ]
+        .into_iter()
+        .max()
+        .unwrap_or(7);
         if cols.len() <= max_req {
             continue;
         }
@@ -118,7 +120,9 @@ pub fn parse_nvidia_pmon(text: &str) -> Vec<NvidiaPmonRow> {
         if pid == 0 {
             continue;
         }
-        let gpu_idx = cols[col_gpu].parse::<usize>().unwrap_or(0);
+        let Ok(gpu_idx) = cols[col_gpu].parse::<usize>() else {
+            continue;
+        };
         let ty = cols[col_type];
         let is_compute = ty.contains('C');
         let is_graphics = ty.contains('G');
@@ -142,42 +146,102 @@ pub fn parse_nvidia_pmon(text: &str) -> Vec<NvidiaPmonRow> {
     rows
 }
 
-fn query_nvidia_pmon() -> Vec<NvidiaPmonRow> {
-    if !Path::new("/proc/driver/nvidia/version").exists() {
-        return Vec::new();
-    }
-    let Ok(out) = Command::new("nvidia-smi")
-        .args(["pmon", "-c", "1", "-s", "um"])
-        .output()
-    else {
-        return Vec::new();
-    };
-    if !out.status.success() {
-        return Vec::new();
-    }
-    parse_nvidia_pmon(&String::from_utf8_lossy(&out.stdout))
+// A slow or wedged driver must not hold the sampling lock. At most one
+// refresh per source can be in flight, and old readings expire independently.
+pub(super) struct Snapshot<T> {
+    rows: Vec<T>,
+    updated: Option<Instant>,
+    next: Instant,
+    busy: bool,
+    wake: Option<std::sync::mpsc::SyncSender<()>>,
 }
 
-pub(crate) fn cached_nvidia_pmon() -> Vec<NvidiaPmonRow> {
+pub(super) fn snapshot<T: Clone + Send + 'static>(
+    cell: &'static OnceLock<Mutex<Snapshot<T>>>,
+    interval: Duration,
+    query: fn() -> Vec<T>,
+) -> Vec<T> {
+    let now = Instant::now();
+    let cache = cell.get_or_init(|| {
+        Mutex::new(Snapshot {
+            rows: Vec::new(),
+            updated: None,
+            next: now,
+            busy: false,
+            wake: None,
+        })
+    });
+    let Ok(mut state) = cache.lock() else {
+        return Vec::new();
+    };
+    if !state.busy && now >= state.next {
+        state.busy = true;
+        state.next = now + interval;
+        // Keep one sleeping worker per source. No periodic wakeups while
+        // sampling is paused and no backlog when a query takes too long.
+        if state.wake.is_none() {
+            let (tx, rx) = std::sync::mpsc::sync_channel(1);
+            if std::thread::Builder::new()
+                .name("argus-nvidia".into())
+                .spawn(move || {
+                    while rx.recv().is_ok() {
+                        let rows = query();
+                        let Ok(mut state) = cache.lock() else { break };
+                        let done = Instant::now();
+                        if rows.is_empty() {
+                            state.next = done + Duration::from_secs(5);
+                        }
+                        state.updated = Some(done);
+                        state.rows = rows;
+                        state.busy = false;
+                    }
+                })
+                .is_ok()
+            {
+                state.wake = Some(tx);
+            }
+        }
+        if !state
+            .wake
+            .as_ref()
+            .is_some_and(|tx| tx.try_send(()).is_ok())
+        {
+            state.busy = false;
+            state.wake = None;
+        }
+    }
+    if state
+        .updated
+        .is_some_and(|at| now.saturating_duration_since(at) < Duration::from_secs(5))
+    {
+        state.rows.clone()
+    } else {
+        Vec::new()
+    }
+}
+
+pub(super) fn smi(args: &[&str]) -> Option<String> {
+    let out = Command::new("/usr/bin/timeout")
+        .args(["-k", "1s", "3s", "nvidia-smi"])
+        .args(args)
+        .env("LC_ALL", "C")
+        .output()
+        .ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+fn cached_nvidia_pmon() -> Vec<NvidiaPmonRow> {
+    static CACHE: OnceLock<Mutex<Snapshot<NvidiaPmonRow>>> = OnceLock::new();
     if !Path::new("/proc/driver/nvidia/version").exists() {
         return Vec::new();
     }
-    static PMON_CACHE: OnceLock<Mutex<(Instant, Vec<NvidiaPmonRow>)>> = OnceLock::new();
-    let now = Instant::now();
-    let cache = PMON_CACHE.get_or_init(|| {
-        Mutex::new((
-            now.checked_sub(SAMPLE_MIN_INTERVAL).unwrap_or(now),
-            Vec::new(),
-        ))
-    });
-    if let Ok(mut guard) = cache.lock() {
-        if now.saturating_duration_since(guard.0) >= SAMPLE_MIN_INTERVAL {
-            guard.1 = query_nvidia_pmon();
-            guard.0 = now;
-        }
-        return guard.1.clone();
-    }
-    Vec::new()
+    snapshot(&CACHE, SAMPLE_MIN_INTERVAL, || {
+        smi(&["pmon", "-c", "1", "-s", "um"])
+            .map(|text| parse_nvidia_pmon(&text))
+            .unwrap_or_default()
+    })
 }
 
 fn map_engine(name: &str) -> Option<(u32, &'static str)> {
@@ -196,7 +260,11 @@ fn map_engine(name: &str) -> Option<(u32, &'static str)> {
         Some((2, "Copy"))
     } else if lower.contains("compute") || lower.contains("ccs") {
         Some((1, "Compute"))
-    } else if lower.contains("render") || lower.contains("3d") || lower.contains("rcs") || lower == "gfx" {
+    } else if lower.contains("render")
+        || lower.contains("3d")
+        || lower.contains("rcs")
+        || lower == "gfx"
+    {
         Some((0, "3D"))
     } else {
         None
@@ -299,6 +367,8 @@ impl GpuSource for LinuxGpuSource {
             return HashMap::new();
         }
 
+        let mapping = super::hardware::nvidia_luids();
+        let mut nv_resident = HashSet::new();
         let mut seen_clients: HashSet<(u32, String, String)> = HashSet::new();
         let mut proc_mem: HashMap<u32, (u64, u64)> = HashMap::new();
         let mut cur_engines: HashMap<(u32, u64, u32), (&'static str, u64)> = HashMap::new();
@@ -338,6 +408,9 @@ impl GpuSource for LinuxGpuSource {
                     };
                     if !seen_clients.insert((pid, parsed.pdev, parsed.client_id)) {
                         continue;
+                    }
+                    if parsed.dedicated > 0 && mapping.values().any(|&id| id == luid) {
+                        nv_resident.insert((pid, luid));
                     }
                     let mem = proc_mem.entry(pid).or_insert((0, 0));
                     mem.0 = mem.0.saturating_add(parsed.dedicated);
@@ -389,36 +462,20 @@ impl GpuSource for LinuxGpuSource {
             });
         }
 
-        let discrete_luids: Vec<u64> = self
-            .adapters
-            .listed
-            .iter()
-            .filter(|(_, layout)| matches!(layout, crate::gpu_process::GpuMemoryLayout::Discrete))
-            .map(|(luid, _)| *luid)
-            .collect();
-        let nv_luid = discrete_luids
-            .first()
-            .copied()
-            .or_else(|| self.slot_map.values().next().map(|(luid, _)| *luid))
-            .unwrap_or(0);
         for nv in cached_nvidia_pmon() {
-            let luid = discrete_luids.get(nv.gpu_idx).copied().unwrap_or(nv_luid);
+            let Some(&luid) = mapping.get(&nv.gpu_idx) else {
+                continue;
+            };
             let row = out.entry(nv.pid).or_default();
-            if nv.fb_bytes > 0 {
+            if nv.fb_bytes > 0 && !nv_resident.contains(&(nv.pid, luid)) {
                 row.dedicated = Some(row.dedicated.unwrap_or(0).saturating_add(nv.fb_bytes));
             }
-            let mut engines_to_add: Vec<(u32, &'static str, f32)> = Vec::with_capacity(5);
-            if nv.is_compute && !nv.is_graphics {
-                engines_to_add.push((1, "CUDA", nv.sm_pct as f32));
-            } else if nv.is_compute && nv.is_graphics {
-                engines_to_add.push((0, "3D", nv.sm_pct as f32));
-                engines_to_add.push((1, "CUDA", nv.sm_pct as f32));
-            } else {
-                engines_to_add.push((0, "3D", nv.sm_pct as f32));
-            }
-            engines_to_add.push((2, "Copy", nv.mem_pct as f32));
-            engines_to_add.push((3, "Video Encode", nv.enc_pct as f32));
-            engines_to_add.push((4, "Video Decode", nv.dec_pct as f32));
+            // pmon reports SM activity once, even for mixed graphics/compute clients.
+            let engines_to_add = [
+                (0, "SM", nv.sm_pct as f32),
+                (1, "Video Encode", nv.enc_pct as f32),
+                (2, "Video Decode", nv.dec_pct as f32),
+            ];
             for (node, label, pct) in engines_to_add {
                 if pct <= 0.0 {
                     continue;
@@ -518,6 +575,32 @@ drm-engine-dec:\t1000000 ns
                 (3, "Video", 1_000_000),
             ]
         );
+    }
+
+    #[test]
+    fn snapshot_expires_and_does_not_wait_for_refresh() {
+        static CACHE: OnceLock<Mutex<Snapshot<u32>>> = OnceLock::new();
+        static GATE: std::sync::Barrier = std::sync::Barrier::new(2);
+        let interval = Duration::from_secs(60);
+        assert!(
+            snapshot(&CACHE, interval, || {
+                GATE.wait();
+                vec![1]
+            })
+            .is_empty()
+        );
+        assert!(snapshot(&CACHE, interval, || panic!()).is_empty());
+        GATE.wait();
+        for _ in 0..100 {
+            if !CACHE.get().unwrap().lock().unwrap().busy {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(snapshot(&CACHE, interval, Vec::new), vec![1]);
+        CACHE.get().unwrap().lock().unwrap().updated =
+            Some(Instant::now() - Duration::from_secs(6));
+        assert!(snapshot(&CACHE, interval, Vec::new).is_empty());
     }
 
     #[test]

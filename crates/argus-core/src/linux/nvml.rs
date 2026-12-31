@@ -82,6 +82,7 @@ unsafe impl Sync for LinuxNvml {}
 
 #[derive(Debug, Default, Clone, PartialEq)]
 pub(crate) struct NvmlGpuRow {
+    pub index: usize,
     pub bus_id: String,
     pub name: String,
     pub driver_version: String,
@@ -224,6 +225,7 @@ pub(crate) fn query_gpus() -> Option<Vec<NvmlGpuRow>> {
             continue;
         }
         let mut row = NvmlGpuRow {
+            index: idx as usize,
             driver_version: lib.driver_version.clone(),
             ..Default::default()
         };
