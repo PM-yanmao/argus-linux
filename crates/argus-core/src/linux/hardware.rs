@@ -592,6 +592,36 @@ fn collect_instructions(flags: &HashSet<&str>) -> (Vec<&'static str>, bool) {
     (out, virt)
 }
 
+// AArch64 often omits "model name". Keep the implementer and all
+// distinct part IDs instead of naming a heterogeneous SoC after core 0.
+fn cpu_fallback_name(text: &str, arch: &str) -> String {
+    let mut parts = BTreeSet::new();
+    let mut implementer = None;
+    for (key, value) in text.lines().filter_map(|line| line.split_once(':')) {
+        let value = value.trim();
+        if value.is_empty() {
+            continue;
+        }
+        match key.trim() {
+            "Processor" => return value.to_owned(),
+            "processor" => implementer = None,
+            "CPU implementer" => implementer = Some(value),
+            "CPU part" => {
+                if let Some(vendor) = implementer {
+                    parts.insert(format!("{vendor}:{value}"));
+                }
+            }
+            _ => {}
+        }
+    }
+    let name = if arch == "aarch64" { "ARM64" } else { arch };
+    if parts.is_empty() {
+        format!("{name} CPU")
+    } else {
+        format!("{name} CPU ({})", parts.into_iter().collect::<Vec<_>>().join(", "))
+    }
+}
+
 fn read_cpu_info() -> CpuDiscovery {
     let mut info = CpuInfo::default();
     let mut sockets = HashSet::new();
@@ -599,7 +629,8 @@ fn read_cpu_info() -> CpuDiscovery {
     let mut logical = 0u32;
     let mut first_flags = String::new();
 
-    if let Ok(text) = fs::read_to_string("/proc/cpuinfo") {
+    let text = fs::read_to_string("/proc/cpuinfo").unwrap_or_default();
+    {
         let mut cur_phys = 0u32;
         for line in text.lines() {
             let Some((k, v)) = line.split_once(':') else {
@@ -632,6 +663,10 @@ fn read_cpu_info() -> CpuDiscovery {
                 _ => {}
             }
         }
+    }
+
+    if info.name.is_empty() {
+        info.name = cpu_fallback_name(&text, std::env::consts::ARCH);
     }
 
     if !first_flags.is_empty() {
@@ -3211,6 +3246,16 @@ drm-resident-vram:\t128 KiB
         assert!(!src.gpu_needs_refresh());
         assert!(src.cached_fdinfo.is_empty());
         assert!(src.fdinfo_at.is_none());
+    }
+
+    #[test]
+    fn arm_cpu_without_model_name_keeps_distinct_parts() {
+        let cpu = "processor: 0\nCPU implementer: 0x41\nCPU part: 0xd0c\n";
+        let mixed = format!("{cpu}{cpu}processor: 2\nCPU implementer: 0x41\nCPU part: 0xd49");
+        let name = cpu_fallback_name(&mixed, "aarch64");
+        assert_eq!(name.matches("0xd0c").count(), 1);
+        assert!(name.contains("0xd49"));
+        assert!(!cpu_fallback_name("", "aarch64").is_empty());
     }
 
     #[test]
