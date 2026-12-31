@@ -897,7 +897,7 @@ impl Desktop {
         });
         self.history_learn_kinds();
         // A group gains and loses members, a selected process exits.
-        self.sync_extra_counters(false);
+        self.sync_extra_counters();
         if self.nav.page == Page::Processes {
             // Recheck after the background work. A restore may have occurred
             // since the decision to skip preparation.
@@ -1724,7 +1724,7 @@ impl Desktop {
             FrontendAction::Confirm => self.confirm_dialog(window, cx),
         }
         if shows_details {
-            self.sync_extra_counters(true);
+            self.sync_extra_counters();
         }
         cx.notify();
     }
