@@ -64,13 +64,13 @@
 > 包名使用 `argus-taskmanager`（可执行文件 `/usr/bin/argus-taskmanager`），以避免与 Fedora 官方仓库中的 `argus` 网络审计包冲突。
 
 ```bash
-sudo dnf install ./argus-taskmanager-*.rpm
+sudo dnf install ./argus-taskmanager-*."$(uname -m)".rpm
 ```
 
 ### Debian / Ubuntu（`.deb`）
 
 ```bash
-sudo apt install ./argus-taskmanager_*.deb
+sudo apt install ./argus-taskmanager_*_"$(dpkg --print-architecture)".deb
 ```
 
 ### 便携版 AppImage（`.AppImage`）
@@ -78,8 +78,8 @@ sudo apt install ./argus-taskmanager_*.deb
 适用于 Arch、Bazzite、SteamOS 及其他发行版：
 
 ```bash
-chmod +x ./Argus-Linux-*.AppImage
-./Argus-Linux-*.AppImage
+chmod +x ./Argus-Linux-*-"$(uname -m)".AppImage
+./Argus-Linux-*-"$(uname -m)".AppImage
 ```
 
 ---

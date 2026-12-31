@@ -197,18 +197,18 @@ jobs:
 
           **Fedora / RHEL-family (`.rpm`)**
           ```bash
-          sudo dnf install ./argus-taskmanager-*.rpm
+          sudo dnf install ./argus-taskmanager-*."$(uname -m)".rpm
           ```
 
           **Debian / Ubuntu (`.deb`)**
           ```bash
-          sudo apt install ./argus-taskmanager_*.deb
+          sudo apt install ./argus-taskmanager_*_"$(dpkg --print-architecture)".deb
           ```
 
           **Portable AppImage (`.AppImage`)**
           ```bash
-          chmod +x ./Argus-Linux-*.AppImage
-          ./Argus-Linux-*.AppImage
+          chmod +x ./Argus-Linux-*-"$(uname -m)".AppImage
+          ./Argus-Linux-*-"$(uname -m)".AppImage
           ```
 
           > Package and binary are named `argus-taskmanager` (`/usr/bin/argus-taskmanager`) to avoid conflicting with Fedora's existing `argus` package.
