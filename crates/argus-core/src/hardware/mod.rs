@@ -39,8 +39,10 @@ use serde::{Deserialize, Serialize};
 
 pub use battery::{BatteryInfo, BatteryStats};
 pub use board::BoardIdentity;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub use board::board_identity;
+#[cfg(target_os = "linux")]
+pub use memory::parse_smbios_raw_dmi;
 #[cfg(windows)]
 pub use cpu::cpu_info;
 pub use cpu::{CpuInfo, CpuThread, L3Cache};

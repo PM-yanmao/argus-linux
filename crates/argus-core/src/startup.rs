@@ -818,6 +818,8 @@ mod native {
 use native::{Key, exe_from_command, expand};
 #[cfg(windows)]
 pub use native::{delete, list, set_enabled};
+#[cfg(target_os = "linux")]
+pub use crate::linux::startup::{delete, list, set_enabled};
 
 #[cfg(all(test, windows))]
 mod tests {

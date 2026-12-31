@@ -14,7 +14,7 @@
   "found": "找到 {count} 个进程正在使用这些文件或文件夹。",
   "kind": {
     "service": "服务",
-    "explorer": "资源管理器",
+    "explorer": "文件管理器",
     "console": "控制台",
     "critical": "系统关键"
   },
@@ -24,13 +24,13 @@
   "end": "结束",
   "checked": "已检查 {count} 个文件。{handles}",
   "handles": {
-    "service": "特权服务已检查 {count} 个句柄。",
+    "service": "已检查 {count} 个句柄。",
     "local": "本地已检查 {count} 个句柄。",
     "unfinished": "句柄查询未完成。"
   },
   "incomplete": "结果不完整：{denied} 个进程无法访问，{skipped} 个句柄无法读取，{timeouts} 次查询超时。{limit}",
   "limitReached": "已达到查询限制。",
-  "serviceHint": "可在设置中启用特权服务，以检查更多系统进程。",
+  "serviceHint": "部分系统进程可能需要管理员（root）权限才能检查。",
   "unchecked": "另有 {count} 个文件未能检查。",
   "truncated": "文件夹中的文件过多，仅检查了前 {count} 个。"
 }

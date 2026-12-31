@@ -180,7 +180,7 @@ impl Desktop {
         if let Some(warning) = disk.temperature_warning.map(f64::from).filter(|v| *v > 0.) {
             rows.push((
                 label("performance.disk.warningTemperature"),
-                plain(format!("{warning} °C")),
+                plain(format!("{} °C", warning.round())),
             ));
         }
         vec![

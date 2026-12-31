@@ -102,7 +102,8 @@ const DISK_RAW_HEX: &str = "diskRawHex";
 /// Minutes hidden before the window gives its memory back; 0 for never.
 const RELEASE_HIDDEN_MINUTES: [u64; 4] = [0, 1, 10, 30];
 const DEFAULT_RELEASE_HIDDEN_MINUTES: u64 = 10;
-/// The pages in the navigation's order (`Page::ALL`), each with its icon.
+/// The pages in the navigation's order, each with its icon.
+#[cfg(not(target_os = "linux"))]
 const PAGES: [(Page, &str); 9] = [
     (Page::Processes, "ProcessesIcon"),
     (Page::Performance, "PulseIcon"),
@@ -111,6 +112,17 @@ const PAGES: [(Page, &str); 9] = [
     (Page::Network, "GlobeIcon"),
     (Page::History, "HistoryIcon"),
     (Page::Components, "ComponentsIcon"),
+    (Page::Settings, "SettingsIcon"),
+    (Page::About, "InfoIcon"),
+];
+#[cfg(target_os = "linux")]
+const PAGES: [(Page, &str); 8] = [
+    (Page::Processes, "ProcessesIcon"),
+    (Page::Performance, "PulseIcon"),
+    (Page::Services, "ServicesIcon"),
+    (Page::Startup, "PowerIcon"),
+    (Page::Network, "GlobeIcon"),
+    (Page::History, "HistoryIcon"),
     (Page::Settings, "SettingsIcon"),
     (Page::About, "InfoIcon"),
 ];
@@ -1026,6 +1038,14 @@ pub(crate) fn run(
             let minimum = cx.primary_display().map_or(minimum, |display| {
                 minimum.min(&display.visible_bounds().size)
             });
+            #[cfg(target_os = "linux")]
+            let app_id = Some(if options.test {
+                options.identifier.clone()
+            } else {
+                argus_app::config::identifier().to_owned()
+            });
+            #[cfg(not(target_os = "linux"))]
+            let app_id = Some(options.identifier.clone());
             let opts = WindowOptions {
                 window_bounds: Some(WindowBounds::centered(
                     None,
@@ -1034,7 +1054,9 @@ pub(crate) fn run(
                 )),
                 focus: !options.hidden && !options.test,
                 show: !options.hidden,
-                app_id: Some(options.identifier.clone()),
+                app_id,
+                #[cfg(target_os = "linux")]
+                window_decorations: Some(gpui_kit::gpui::WindowDecorations::Client),
                 window_min_size: Some(minimum),
                 inactive_frame_interval: None,
                 window_background: if crate::platform::supports_backdrop() {

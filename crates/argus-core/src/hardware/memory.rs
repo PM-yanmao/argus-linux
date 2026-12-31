@@ -191,7 +191,36 @@ fn parse_table(raw: &[u8], info: &mut MemoryInfo) {
     }
 }
 
-#[cfg(any(windows, test))]
+/// Parses raw SMBIOS structure table (e.g. `/sys/firmware/dmi/tables/DMI`),
+/// which has no Windows `RawSMBIOSData` 8-byte header.
+#[cfg(target_os = "linux")]
+pub fn parse_smbios_raw_dmi(table: &[u8], info: &mut MemoryInfo) {
+    let mut pos = 0usize;
+    while pos + 4 <= table.len() {
+        let kind = table[pos];
+        let len = table[pos + 1] as usize;
+        if len < 4 || pos + len > table.len() {
+            break;
+        }
+        let formatted = &table[pos..pos + len];
+        let mut end = pos + len;
+        while end + 1 < table.len() && !(table[end] == 0 && table[end + 1] == 0) {
+            end += 1;
+        }
+        if kind == 17 && len >= 0x15 {
+            read_memory_device(formatted, &table[pos + len..end], info);
+        }
+        if kind == 127 {
+            break;
+        }
+        pos = end + 2;
+    }
+    if info.speed.is_none() {
+        info.speed = info.slots.iter().filter_map(|s| s.speed).min();
+    }
+}
+
+#[cfg(any(windows, target_os = "linux", test))]
 fn read_memory_device(d: &[u8], strings: &[u8], info: &mut MemoryInfo) {
     let u16_at = |o: usize| d.get(o..o + 2).map(|b| u16::from_le_bytes([b[0], b[1]]));
     let u32_at = |o: usize| {
@@ -293,6 +322,10 @@ fn read_memory_device(d: &[u8], strings: &[u8], info: &mut MemoryInfo) {
         0x24 => Some("HBM3"),
         0x25 => Some("MRDIMM"),
         _ => None,
+    };
+    let form = match (form, kind) {
+        (Some("CAMM"), Some(k)) if k.starts_with("LPDDR") => Some("LPCAMM2"),
+        (f, _) => f,
     };
     // An HBM stack can precede the system DIMMs in firmware order. Keep
     // controller selection and module type together on such machines.

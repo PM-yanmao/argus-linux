@@ -496,7 +496,10 @@ impl Desktop {
         let value = slide.of(settings);
         let usual = slide.usual(settings).unwrap_or(value);
         // A window that cannot let anything through has all its background.
+        #[cfg(windows)]
         let fixed = slide == Slide::Background && gpui_kit::gpui::windows_opaque_window_requested();
+        #[cfg(not(windows))]
+        let fixed = false;
         let slider = self.slider(slide, window, cx);
         slider.update(cx, |state, cx| {
             if (state.value().end() - f32::from(value)).abs() >= 0.5 {

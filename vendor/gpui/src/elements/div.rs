@@ -3709,7 +3709,12 @@ impl Interactivity {
                         let base = clamp(smooth_scroll::step_from(key, old_scroll_offset, delta));
                         let next = clamp(base + delta);
                         if next != clamp(target) {
-                            smooth_scroll::glide_to(key, old_scroll_offset, next);
+                            if smooth_scroll::curve() == smooth_scroll::WheelCurve::Immediate {
+                                smooth_scroll::cancel(key);
+                                *scroll_offset = next;
+                            } else {
+                                smooth_scroll::glide_to(key, old_scroll_offset, next);
+                            }
                             smooth_scroll::claim();
                             cx.notify(current_view);
                         }

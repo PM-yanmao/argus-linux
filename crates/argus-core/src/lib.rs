@@ -33,6 +33,8 @@ pub mod i18n;
 pub mod identity;
 pub mod inspector;
 pub mod leaks;
+#[cfg(target_os = "linux")]
+pub mod linux;
 pub mod meta;
 pub mod monitors;
 #[cfg(windows)]
@@ -50,6 +52,8 @@ mod pdh;
 pub mod power;
 #[cfg(windows)]
 pub mod privilege;
+#[cfg(target_os = "linux")]
+pub use crate::linux::privilege;
 pub mod process;
 pub mod rules;
 mod serde_intern;
@@ -69,6 +73,8 @@ mod webview;
 pub mod work_units;
 
 #[cfg(windows)]
+pub use collector::Collector;
+#[cfg(target_os = "linux")]
 pub use collector::Collector;
 pub use collector::{
     CollectorWith, GpuSource, HardwareSource, ProcessSource, Snapshot, SnapshotBuilder,

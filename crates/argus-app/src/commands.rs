@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 use argus_core::actions;
 use argus_core::actions::{
     ActionError, CoreChange, CoreLimits, IoPriority, MemoryPriority, Priority, TreeKillReport,
@@ -16,20 +16,20 @@ use argus_core::actions::{
 #[cfg(windows)]
 use argus_core::app_windows;
 use argus_core::app_windows::WindowAction;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 use argus_core::connections;
 use argus_core::connections::Connection;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 use argus_core::details;
 use argus_core::details::ProcessDetails;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 use argus_core::filelock;
 use argus_core::filelock::LockReport;
 use argus_core::history::{self, HistoryUsage};
 use argus_core::i18n::Locale;
 use argus_core::rules::ProcessRule;
 use argus_core::services::{ServiceAction, ServiceCatalog, ServiceInfo, StartType};
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 use argus_core::startup;
 use argus_core::startup::StartupItem;
 use argus_core::{ProcessBirthMs, os_message, tr};
@@ -206,11 +206,11 @@ pub fn process_details_instance(
     create_time: ProcessBirthMs,
     path: Option<String>,
 ) -> ProcessDetails {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     {
         details::query_instance(pid, create_time, path.as_deref())
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = (pid, create_time, path);
         ProcessDetails::default()
@@ -380,7 +380,7 @@ fn terminate_local(
     force: bool,
     quiet_denied: bool,
 ) -> Result<(), ActionError> {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     {
         if quiet_denied {
             actions::terminate_quiet_denied(pid, create_time, force)
@@ -388,7 +388,7 @@ fn terminate_local(
             actions::terminate(pid, create_time, force)
         }
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = (pid, create_time, force, quiet_denied);
         unsupported()
@@ -409,7 +409,7 @@ fn terminate(
     // When running un-elevated, try terminating ordinary user-owned processes
     // locally first so a stalled privileged service cannot block ending our own
     // processes; escalate via the service only when local rights are denied.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     let preflight_err = if !elevated {
         match terminate_local(pid, create_time, force, true) {
             Ok(()) => return Ok(()),
@@ -425,7 +425,7 @@ fn terminate(
     } else {
         None
     };
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "linux")))]
     let preflight_err: Option<ActionError> = None;
     privileged(
         elevated,
@@ -469,7 +469,7 @@ pub fn kill_process_tree(
     create_time: i64,
 ) -> Result<TreeKillReport, AppActionError> {
     explorer::check_termination(pid).map_err(AppActionError::from)?;
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     let result = {
         let mut stalled_routing: Option<String> = None;
         actions::terminate_tree_with(
@@ -509,7 +509,7 @@ pub fn kill_process_tree(
             },
         )
     };
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "linux")))]
     let result = {
         let _ = (elevated, router, pid, create_time);
         unsupported().map_err(AppActionError::from)
@@ -540,11 +540,11 @@ pub fn set_priority(
             _ => None,
         },
         || {
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             {
                 actions::set_priority(pid, create_time, priority)
             }
-            #[cfg(not(windows))]
+            #[cfg(not(any(windows, target_os = "linux")))]
             {
                 let _ = (pid, create_time, priority);
                 unsupported()
@@ -608,11 +608,11 @@ pub fn set_io_priority(
         },
         done,
         || {
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             {
                 actions::set_io_priority(pid, create_time, priority).map(|_| ())
             }
-            #[cfg(not(windows))]
+            #[cfg(not(any(windows, target_os = "linux")))]
             {
                 let _ = (pid, create_time, priority);
                 unsupported()
@@ -681,11 +681,11 @@ pub fn set_cores(
             _ => None,
         },
         || {
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             {
                 actions::set_cores(pid, create_time, change)
             }
-            #[cfg(not(windows))]
+            #[cfg(not(any(windows, target_os = "linux")))]
             {
                 let _ = (pid, create_time);
                 unsupported()
@@ -715,11 +715,11 @@ pub fn set_suspended(
         },
         done,
         || {
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             {
                 actions::set_suspended(pid, create_time, suspend)
             }
-            #[cfg(not(windows))]
+            #[cfg(not(any(windows, target_os = "linux")))]
             {
                 let _ = (pid, create_time, suspend);
                 unsupported()
@@ -1556,15 +1556,15 @@ pub fn open_log_dir(shell: &dyn ShellPort, app_log_dir: &Path) -> Result<(), Str
 // ---- Services, Startup, Connections, File locks ---------------------------------
 
 pub fn list_services(services: &ServiceCatalog) -> Result<Vec<ServiceInfo>, AppActionError> {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     let raw = services.list();
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "linux")))]
     let raw = {
         let _ = services;
         unsupported()
     };
     action_result(
-        "list Windows services",
+        "list services",
         "local",
         raw.map_err(AppActionError::from),
     )
@@ -1591,11 +1591,11 @@ pub fn control_service(
             Some(())
         },
         || {
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             {
                 services.control(&name, action)
             }
-            #[cfg(not(windows))]
+            #[cfg(not(any(windows, target_os = "linux")))]
             {
                 let _ = (services, &name, action);
                 unsupported()
@@ -1626,11 +1626,11 @@ pub fn set_service_start_type(
             Some(())
         },
         || {
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             {
                 services.set_start_type(&name, start_type)
             }
-            #[cfg(not(windows))]
+            #[cfg(not(any(windows, target_os = "linux")))]
             {
                 let _ = (services, &name, start_type);
                 unsupported()
@@ -1729,7 +1729,12 @@ pub fn list_startup(meta: &argus_core::MetaStore) -> Vec<StartupItem> {
     {
         startup::list(meta)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        let _ = meta;
+        startup::list()
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = meta;
         Vec::new()
@@ -1737,9 +1742,9 @@ pub fn list_startup(meta: &argus_core::MetaStore) -> Vec<StartupItem> {
 }
 
 pub fn set_startup_enabled(id: String, enabled: bool) -> Result<(), AppActionError> {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     let raw = startup::set_enabled(&id, enabled);
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "linux")))]
     let raw = {
         let _ = (id, enabled);
         unsupported()
@@ -1756,9 +1761,9 @@ pub fn set_startup_enabled(id: String, enabled: bool) -> Result<(), AppActionErr
 }
 
 pub fn delete_startup_item(id: String) -> Result<(), AppActionError> {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     let raw = startup::delete(&id);
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "linux")))]
     let raw = {
         let _ = id;
         unsupported()
@@ -1771,11 +1776,11 @@ pub fn delete_startup_item(id: String) -> Result<(), AppActionError> {
 }
 
 pub fn list_connections() -> Vec<Connection> {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     {
         connections::list()
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         Vec::new()
     }
@@ -1817,13 +1822,13 @@ pub fn find_lockers(
     router: &dyn PrivilegeRouter,
     paths: Vec<String>,
 ) -> Result<LockReport, AppActionError> {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     let base = filelock::find_lockers(&paths);
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "linux")))]
     let base = unsupported();
     action_result(
         "find file locks",
-        "Restart Manager and handle scan",
+        "file lock scan",
         LockReport::combine(base, router.find_handle_lockers(paths)).map_err(AppActionError::from),
     )
 }

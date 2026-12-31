@@ -1,52 +1,139 @@
+#[cfg(windows)]
 mod activation;
+#[cfg(target_os = "linux")]
+#[path = "linux/activation.rs"]
+mod activation;
+#[cfg(windows)]
+mod admin;
+#[cfg(target_os = "linux")]
+#[path = "linux/admin.rs"]
 mod admin;
 mod app_command;
 mod async_runtime;
+#[cfg(windows)]
 mod automation;
+#[cfg(target_os = "linux")]
+#[path = "linux/automation.rs"]
+mod automation;
+#[cfg(windows)]
+mod autostart;
+#[cfg(target_os = "linux")]
+#[path = "linux/autostart.rs"]
 mod autostart;
 mod catalog;
 mod commands;
 
+#[cfg(windows)]
+mod diagnostics;
+#[cfg(target_os = "linux")]
+#[path = "linux/diagnostics.rs"]
 mod diagnostics;
 mod disk_reads;
+#[cfg(windows)]
+mod errors;
+#[cfg(target_os = "linux")]
+#[path = "linux/errors.rs"]
 mod errors;
 mod explorer;
 mod frontend;
 mod graphics_startup;
 mod help;
+#[cfg(windows)]
 mod hotkey;
+#[cfg(target_os = "linux")]
+#[path = "linux/hotkey.rs"]
+mod hotkey;
+#[cfg(windows)]
 mod installer;
+#[cfg(target_os = "linux")]
+#[path = "linux/installer.rs"]
+mod installer;
+#[cfg(windows)]
+mod instance;
+#[cfg(target_os = "linux")]
+#[path = "linux/instance.rs"]
 mod instance;
 mod language_plugins;
+#[cfg(windows)]
+mod leftovers;
+#[cfg(target_os = "linux")]
+#[path = "linux/leftovers.rs"]
 mod leftovers;
 mod logging;
+#[cfg(windows)]
 mod memory_pressure;
+#[cfg(target_os = "linux")]
+#[path = "linux/memory_pressure.rs"]
+mod memory_pressure;
+#[cfg(windows)]
+mod memory_report;
+#[cfg(target_os = "linux")]
+#[path = "linux/memory_report.rs"]
 mod memory_report;
 pub use memory_report::allocator::CountingAllocator;
 mod native_runtime;
+#[cfg(windows)]
+mod packaging;
+#[cfg(target_os = "linux")]
+#[path = "linux/packaging.rs"]
 mod packaging;
 mod platform;
+#[cfg(windows)]
+mod portable_cleanup;
+#[cfg(target_os = "linux")]
+#[path = "linux/portable_cleanup.rs"]
 mod portable_cleanup;
 mod regional;
 mod restart;
 mod sampler;
 mod settings;
+#[cfg(windows)]
+mod shell;
+#[cfg(target_os = "linux")]
+#[path = "linux/shell.rs"]
 mod shell;
 mod startup_timeline;
+#[cfg(windows)]
+mod subclass;
+#[cfg(target_os = "linux")]
+#[path = "linux/subclass.rs"]
 mod subclass;
 #[cfg(target_os = "windows")]
+mod system_fonts;
+#[cfg(target_os = "linux")]
+#[path = "linux/system_fonts.rs"]
 mod system_fonts;
 mod task_manager_start;
 mod tasks;
 mod tray_anchor;
+#[cfg(windows)]
+mod ui_stall;
+#[cfg(target_os = "linux")]
+#[path = "linux/ui_stall.rs"]
 mod ui_stall;
 mod update_check;
 mod update_signature;
 mod update_state;
 mod update_transport;
+#[cfg(windows)]
 mod updater;
+#[cfg(target_os = "linux")]
+#[path = "linux/updater.rs"]
+mod updater;
+#[cfg(windows)]
 mod window_motion;
+#[cfg(target_os = "linux")]
+#[path = "linux/window_motion.rs"]
+mod window_motion;
+#[cfg(windows)]
 mod window_picker;
+#[cfg(target_os = "linux")]
+#[path = "linux/window_picker.rs"]
+mod window_picker;
+#[cfg(windows)]
+mod window_state;
+#[cfg(target_os = "linux")]
+#[path = "linux/window_state.rs"]
 mod window_state;
 
 include!(concat!(env!("OUT_DIR"), "/taskmgr-assets.rs"));
@@ -78,6 +165,7 @@ fn network_session_name(product: &str, identifier: &str, logon_session: Option<u
     }
 }
 pub(crate) fn stop_network_session() {
+    #[cfg(windows)]
     if NETWORK_OWNED.swap(false, Ordering::AcqRel)
         && let Some(session) = NETWORK_SESSION.get()
     {
@@ -266,6 +354,7 @@ pub fn run() -> anyhow::Result<()> {
     settings::apply_graphics_settings(&initial_settings);
     // A test instance answers its test controls alone: the pointer of whoever
     // uses the desktop neither hovers, clicks, scrolls nor activates it.
+    #[cfg(windows)]
     gpui_kit::gpui::set_windows_system_pointer_ignored(options.test);
     logging::init(
         paths.app_log_dir()?.join("diagnostics"),
@@ -312,11 +401,14 @@ pub fn run() -> anyhow::Result<()> {
     }
     let meta = argus_core::diagnostics::startup_phase("host.metadata", MetaStore::new);
     // A fixture's programs are made up: there is nothing to check.
+    #[cfg(windows)]
     let signatures = if options.fixture.is_some() {
         SignatureStore::inactive()
     } else {
         SignatureStore::new(Some(local_data.join("signatures.json")))
     };
+    #[cfg(not(windows))]
+    let signatures = SignatureStore::inactive();
     let signature_checks =
         !options.test || std::env::var_os("ARGUS_TEST_SIGNATURES").is_some_and(|v| v == "1");
     let rules = Arc::new(RuleRunner::spawn(elevated));
@@ -492,10 +584,16 @@ pub fn run() -> anyhow::Result<()> {
     log_start(options.hidden);
     memory_report::start(started, {
         let host = host.clone();
-        move || memory_report::HostStats {
-            metadata: host.app().meta.cache_sizes(),
-            services: host.app().services.config_memory(),
-            taskbar: shell::taskbar_window_count(),
+        move || {
+            #[cfg(windows)]
+            let services = host.app().services.config_memory();
+            #[cfg(not(windows))]
+            let services = None;
+            memory_report::HostStats {
+                metadata: host.app().meta.cache_sizes(),
+                services,
+                taskbar: shell::taskbar_window_count(),
+            }
         }
     });
     if let Some(seconds) = options.stop_after {

@@ -17,7 +17,7 @@
   },
   "kind": {
     "service": "Service",
-    "explorer": "File Explorer",
+    "explorer": "File Manager",
     "console": "Console",
     "critical": "System critical"
   },
@@ -45,7 +45,7 @@
   },
   "incomplete": "Results are incomplete. Inaccessible processes: {denied}; unreadable handles: {skipped}; timed-out queries: {timeouts}. {limit}",
   "limitReached": "The query limit was reached.",
-  "serviceHint": "Enable the privileged service in Settings to check more system processes.",
+  "serviceHint": "Some system processes may require administrator (root) privileges to inspect.",
   "unchecked": {
     "one": "Couldn’t check {count} other file.",
     "other": "Couldn’t check {count} other files."

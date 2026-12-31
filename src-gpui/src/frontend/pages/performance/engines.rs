@@ -1073,6 +1073,10 @@ impl Desktop {
             ),
             (info.driver_date.as_deref(), "performance.gpu.driverDate"),
         ] {
+            #[cfg(target_os = "linux")]
+            if title == "performance.gpu.driverDate" && value.is_none() {
+                continue;
+            }
             rows.push((
                 label(title),
                 plain(
@@ -1083,18 +1087,32 @@ impl Desktop {
                 ),
             ));
         }
-        let direct_x = info
-            .direct_x
-            .as_ref()
-            .map(|dx| {
-                tr!(
+        #[cfg(not(target_os = "linux"))]
+        {
+            let direct_x = info
+                .direct_x
+                .as_ref()
+                .map(|dx| {
+                    tr!(
+                        "performance.gpu.directXValue",
+                        version = dx.version,
+                        level = dx.feature_level.as_str()
+                    )
+                })
+                .unwrap_or_else(missing);
+            rows.push((label("performance.gpu.directXVersion"), plain(direct_x)));
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(dx) = info.direct_x.as_ref() {
+            rows.push((
+                label("performance.gpu.directXVersion"),
+                plain(tr!(
                     "performance.gpu.directXValue",
                     version = dx.version,
                     level = dx.feature_level.as_str()
-                )
-            })
-            .unwrap_or_else(missing);
-        rows.push((label("performance.gpu.directXVersion"), plain(direct_x)));
+                )),
+            ));
+        }
         if let Some(limit) = gpu.board_power_limit.map(f64::from).filter(|v| *v != 0.) {
             rows.push((
                 label("performance.gpu.powerLimit"),

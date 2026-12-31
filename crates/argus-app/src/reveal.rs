@@ -123,7 +123,44 @@ fn helper_path(mut args: impl Iterator<Item = OsString>) -> Option<Option<String
     })
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+pub fn reveal(path: &str) -> std::io::Result<()> {
+    let target = std::path::Path::new(path);
+    let dir = if target.is_dir() {
+        target
+    } else {
+        target.parent().unwrap_or(target)
+    };
+    let uri = format!("file://{}", target.to_string_lossy());
+    let dbus = std::process::Command::new("dbus-send")
+        .args([
+            "--session",
+            "--dest=org.freedesktop.FileManager1",
+            "--type=method_call",
+            "/org/freedesktop/FileManager1",
+            "org.freedesktop.FileManager1.ShowItems",
+            &format!("array:string:{uri}"),
+            "string:",
+        ])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+    if let Ok(mut child) = dbus
+        && child.wait().is_ok_and(|s| s.success())
+    {
+        return Ok(());
+    }
+    std::process::Command::new("xdg-open")
+        .arg(dir)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map(|_| ())
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn reveal(_path: &str) -> std::io::Result<()> {
     Err(std::io::ErrorKind::Unsupported.into())
 }

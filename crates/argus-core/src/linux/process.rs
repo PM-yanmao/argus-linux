@@ -1,0 +1,635 @@
+//! Linux process enumeration from `/proc/<pid>`.
+
+use std::collections::HashMap;
+use std::fs;
+use std::sync::Arc;
+use std::time::Instant;
+
+use crate::ExtraCounters;
+use crate::app_windows::{TaskbarWindow, WindowScan};
+use crate::collector::ProcessSource;
+use crate::identity::{NtBirthTicks, ProcessBirthMs};
+use crate::meta::MetaStore;
+use crate::process::{CoreLimits, ProcessCounters, ProcessRow, Processors};
+use crate::signatures::SignatureStore;
+use crate::system::CycleUsage;
+
+/// Parsed fields from `/proc/<pid>/stat`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProcStat {
+    pub pid: u32,
+    pub comm: String,
+    pub state: char,
+    pub ppid: u32,
+    pub utime: u64,
+    pub stime: u64,
+    pub priority: i32,
+    pub nice: i32,
+    pub num_threads: u32,
+    pub starttime_ticks: u64,
+    pub vsize_bytes: u64,
+    pub rss_pages: u64,
+    pub majflt: u64,
+    pub minflt: u64,
+}
+
+/// Parses `/proc/<pid>/stat`, safely handling process names containing spaces
+/// or nested parentheses by splitting on the **last** `')'`.
+pub fn parse_proc_pid_stat(text: &str) -> Option<ProcStat> {
+    let open = text.find('(')?;
+    let close = text.rfind(')')?;
+    if close <= open {
+        return None;
+    }
+    let pid: u32 = text[..open].trim().parse().ok()?;
+    let comm = text[open + 1..close].to_owned();
+    let fields: Vec<&str> = text[close + 1..].split_whitespace().collect();
+    // fields[0] is field 3 (state) in proc(5)
+    if fields.len() < 22 {
+        return None;
+    }
+    let state = fields[0].chars().next().unwrap_or('?');
+    let ppid = fields[1].parse().ok()?;
+    let minflt = fields[7].parse().unwrap_or(0);
+    let majflt = fields[9].parse().unwrap_or(0);
+    let utime = fields[11].parse().unwrap_or(0);
+    let stime = fields[12].parse().unwrap_or(0);
+    let priority = fields[15].parse().unwrap_or(20);
+    let nice = fields[16].parse().unwrap_or(0);
+    let num_threads = fields[17].parse().unwrap_or(1);
+    let starttime_ticks = fields[19].parse().unwrap_or(0);
+    let vsize_bytes = fields[20].parse().unwrap_or(0);
+    let rss_pages = fields[21].parse::<i64>().unwrap_or(0).max(0) as u64;
+
+    Some(ProcStat {
+        pid,
+        comm,
+        state,
+        ppid,
+        utime,
+        stime,
+        priority,
+        nice,
+        num_threads,
+        starttime_ticks,
+        vsize_bytes,
+        rss_pages,
+        majflt,
+        minflt,
+    })
+}
+
+#[derive(Debug, Default)]
+struct ProcStatus {
+    uid: Option<u32>,
+    vm_rss: u64,
+    rss_anon: u64,
+    vm_swap: u64,
+    vm_peak: u64,
+}
+
+fn parse_proc_status(text: &str) -> ProcStatus {
+    let mut s = ProcStatus::default();
+    for line in text.lines() {
+        let Some((k, v)) = line.split_once(':') else {
+            continue;
+        };
+        let v = v.trim();
+        match k {
+            "Uid" => {
+                s.uid = v.split_whitespace().next().and_then(|x| x.parse().ok());
+            }
+            "VmRSS" => s.vm_rss = parse_kb(v),
+            "RssAnon" => s.rss_anon = parse_kb(v),
+            "VmSwap" => s.vm_swap = parse_kb(v),
+            "VmHWM" => s.vm_peak = parse_kb(v),
+            _ => {}
+        }
+    }
+    s
+}
+
+fn parse_kb(val: &str) -> u64 {
+    val.split_whitespace()
+        .next()
+        .and_then(|x| x.parse::<u64>().ok())
+        .unwrap_or(0)
+        .saturating_mul(1024)
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+struct ProcIo {
+    read_bytes: u64,
+    write_bytes: u64,
+    syscr: u64,
+    syscw: u64,
+}
+
+fn parse_proc_io(text: &str) -> ProcIo {
+    let mut io = ProcIo::default();
+    for line in text.lines() {
+        let Some((k, v)) = line.split_once(':') else {
+            continue;
+        };
+        let n = v.trim().parse::<u64>().unwrap_or(0);
+        match k {
+            "read_bytes" => io.read_bytes = n,
+            "write_bytes" => io.write_bytes = n,
+            "rchar" => {
+                if io.read_bytes == 0 {
+                    io.read_bytes = n;
+                }
+            }
+            "wchar" => {
+                if io.write_bytes == 0 {
+                    io.write_bytes = n;
+                }
+            }
+            "syscr" => io.syscr = n,
+            "syscw" => io.syscw = n,
+            _ => {}
+        }
+    }
+    io
+}
+
+#[derive(Clone, Copy)]
+struct PrevSample {
+    cpu_ticks: u64,
+    starttime_ticks: u64,
+    io_read: u64,
+    io_write: u64,
+    first_seen: Instant,
+}
+
+fn clk_tck() -> u64 {
+    let v = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
+    if v > 0 { v as u64 } else { 100 }
+}
+
+fn page_size() -> u64 {
+    let v = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+    if v > 0 { v as u64 } else { 4096 }
+}
+
+fn load_passwd_users() -> HashMap<u32, Arc<str>> {
+    let mut map = HashMap::new();
+    if let Ok(text) = fs::read_to_string("/etc/passwd") {
+        for line in text.lines() {
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let mut parts = line.split(':');
+            let Some(name) = parts.next() else { continue };
+            let _pw = parts.next();
+            let Some(uid_str) = parts.next() else { continue };
+            if let Ok(uid) = uid_str.parse::<u32>() {
+                map.insert(uid, Arc::from(name));
+            }
+        }
+    }
+    map
+}
+
+fn read_affinity(pid: u32, logical_cpus: u32) -> Option<CoreLimits> {
+    let mut set: libc::cpu_set_t = unsafe { std::mem::zeroed() };
+    let rc = unsafe {
+        libc::sched_getaffinity(pid as libc::pid_t, std::mem::size_of_val(&set), &mut set)
+    };
+    if rc != 0 {
+        return None;
+    }
+    let count = logical_cpus.min(libc::CPU_SETSIZE as u32) as usize;
+    let mut allowed = Vec::new();
+    for cpu in 0..count {
+        if unsafe { libc::CPU_ISSET(cpu, &set) } {
+            allowed.push((0u16, cpu as u8));
+        }
+    }
+    if allowed.len() == count {
+        None
+    } else {
+        let processors: Processors = allowed.into_iter().collect();
+        Some(CoreLimits {
+            affinity: processors,
+            ..Default::default()
+        })
+    }
+}
+
+pub fn birth_ms_from_ticks(btime_secs: u64, starttime_ticks: u64, tck: u64) -> ProcessBirthMs {
+    if btime_secs == 0 || tck == 0 {
+        return ProcessBirthMs::PENDING;
+    }
+    let ms = btime_secs
+        .saturating_mul(1000)
+        .saturating_add(starttime_ticks.saturating_mul(1000) / tck);
+    match crate::identity::UnixBirthMs::new(ms as i64) {
+        Some(unix) => ProcessBirthMs::from(unix),
+        None => ProcessBirthMs::PENDING,
+    }
+}
+
+pub struct LinuxProcessSource {
+    meta: Arc<MetaStore>,
+    signatures: Option<Arc<SignatureStore>>,
+    user_names_enabled: bool,
+    users: HashMap<u32, Arc<str>>,
+    btime_secs: u64,
+    clk_tck: u64,
+    page_size: u64,
+    prev: HashMap<u32, PrevSample>,
+    app_cache: HashMap<(u32, u64), bool>,
+    prev_total_ticks: Option<u64>,
+    last_started: Option<Instant>,
+    last_sample_at: Option<Instant>,
+    extra: ExtraCounters,
+    background: bool,
+}
+
+impl LinuxProcessSource {
+    pub fn new(meta: Arc<MetaStore>, btime_secs: u64) -> Self {
+        Self {
+            meta,
+            signatures: None,
+            user_names_enabled: true,
+            users: load_passwd_users(),
+            btime_secs,
+            clk_tck: clk_tck(),
+            page_size: page_size(),
+            prev: HashMap::new(),
+            app_cache: HashMap::new(),
+            prev_total_ticks: None,
+            last_started: None,
+            last_sample_at: None,
+            extra: ExtraCounters::default(),
+            background: false,
+        }
+    }
+
+    pub fn set_signatures(&mut self, store: Arc<SignatureStore>) {
+        self.signatures = Some(store);
+    }
+
+    pub fn set_user_names(&mut self, enabled: bool) {
+        self.user_names_enabled = enabled;
+    }
+
+    fn current_total_cpu_ticks() -> Option<u64> {
+        let text = fs::read_to_string("/proc/stat").ok()?;
+        let parsed = super::system::parse_proc_stat(&text);
+        Some(parsed.total.total())
+    }
+}
+
+impl ProcessSource for LinuxProcessSource {
+    fn sample_started(&self) -> Option<Instant> {
+        self.last_started
+    }
+
+    fn set_extra_counters(&mut self, rows: ExtraCounters) {
+        self.extra = rows;
+    }
+
+    fn set_background(&mut self, background: bool) {
+        self.background = background;
+    }
+
+    fn sample(&mut self, logical_cpus: u32, _precise_idle_fraction: Option<f64>) -> Vec<ProcessRow> {
+        let started = Instant::now();
+        self.last_started = Some(started);
+        let dt_secs = self
+            .last_sample_at
+            .map(|at| started.saturating_duration_since(at).as_secs_f64())
+            .filter(|&d| d > 0.01);
+        let total_now = Self::current_total_cpu_ticks();
+        let total_delta = match (total_now, self.prev_total_ticks) {
+            (Some(now), Some(prev)) if now > prev => Some((now - prev) as f64),
+            _ => None,
+        };
+        let cpus = logical_cpus.max(1) as f64;
+
+        let mut next_prev = HashMap::with_capacity(self.prev.len());
+        let mut next_app_cache = HashMap::with_capacity(self.app_cache.len());
+        let mut rows = Vec::with_capacity(self.prev.len().max(128));
+
+        let Ok(entries) = fs::read_dir("/proc") else {
+            return rows;
+        };
+        for entry in entries.flatten() {
+            let file_name = entry.file_name();
+            let Some(name_str) = file_name.to_str() else {
+                continue;
+            };
+            if !name_str.bytes().all(|b| b.is_ascii_digit()) {
+                continue;
+            }
+            let Ok(pid) = name_str.parse::<u32>() else {
+                continue;
+            };
+            let proc_dir = entry.path();
+            let Ok(stat_text) = fs::read_to_string(proc_dir.join("stat")) else {
+                continue;
+            };
+            let Some(stat) = parse_proc_pid_stat(&stat_text) else {
+                continue;
+            };
+            let status = fs::read_to_string(proc_dir.join("status"))
+                .ok()
+                .map(|t| parse_proc_status(&t))
+                .unwrap_or_default();
+            let io = fs::read_to_string(proc_dir.join("io"))
+                .ok()
+                .map(|t| parse_proc_io(&t))
+                .unwrap_or_default();
+
+            let cpu_ticks = stat.utime.saturating_add(stat.stime);
+            let prev = self
+                .prev
+                .get(&pid)
+                .filter(|p| p.starttime_ticks == stat.starttime_ticks);
+
+            let cpu = match (prev, total_delta, dt_secs) {
+                (Some(p), Some(td), _) if td > 0.0 => {
+                    let d = cpu_ticks.saturating_sub(p.cpu_ticks) as f64;
+                    ((d / td) * 100.0).clamp(0.0, 100.0) as f32
+                }
+                (Some(p), None, Some(dt)) => {
+                    let d_secs = cpu_ticks.saturating_sub(p.cpu_ticks) as f64 / self.clk_tck as f64;
+                    ((d_secs / (dt * cpus)) * 100.0).clamp(0.0, 100.0) as f32
+                }
+                _ => 0.0,
+            };
+
+            let (io_read_rate, io_write_rate) = match (prev, dt_secs) {
+                (Some(p), Some(dt)) => (
+                    (io.read_bytes.saturating_sub(p.io_read) as f64 / dt).round() as u64,
+                    (io.write_bytes.saturating_sub(p.io_write) as f64 / dt).round() as u64,
+                ),
+                _ => (0, 0),
+            };
+
+            let first_seen = prev.map_or(started, |p| p.first_seen);
+            next_prev.insert(
+                pid,
+                PrevSample {
+                    cpu_ticks,
+                    starttime_ticks: stat.starttime_ticks,
+                    io_read: io.read_bytes,
+                    io_write: io.write_bytes,
+                    first_seen,
+                },
+            );
+
+            let working_set = if status.vm_rss > 0 {
+                status.vm_rss
+            } else {
+                stat.rss_pages.saturating_mul(self.page_size)
+            };
+            let private_ws = if status.rss_anon > 0 {
+                status.rss_anon
+            } else {
+                working_set
+            };
+            let commit = private_ws.saturating_add(status.vm_swap);
+
+            let exe_path = fs::read_link(proc_dir.join("exe"))
+                .ok()
+                .map(|p| Arc::<str>::from(p.to_string_lossy().into_owned()));
+
+            let user_name = if self.user_names_enabled {
+                status
+                    .uid
+                    .and_then(|uid| self.users.get(&uid).cloned())
+                    .or_else(|| status.uid.map(|uid| Arc::from(uid.to_string())))
+            } else {
+                None
+            };
+
+            let handles = if self.background {
+                0
+            } else {
+                fs::read_dir(proc_dir.join("fd"))
+                    .map(|it| it.count() as u32)
+                    .unwrap_or(0)
+            };
+
+            let create_time = birth_ms_from_ticks(self.btime_secs, stat.starttime_ticks, self.clk_tck);
+            let cpu_time_ms = cpu_ticks.saturating_mul(1000) / self.clk_tck.max(1);
+            let kernel_proc = stat.ppid == 2 || pid == 2;
+            let base_priority = 20 - stat.nice;
+            let app_window = if let Some(&cached) = self.app_cache.get(&(pid, stat.starttime_ticks)) {
+                cached
+            } else {
+                classify_app_window(pid, &stat.comm, status.uid, kernel_proc)
+            };
+            next_app_cache.insert((pid, stat.starttime_ticks), app_window);
+            let core_limits = if self.background {
+                None
+            } else {
+                read_affinity(pid, logical_cpus)
+            };
+
+            let file_meta = exe_path
+                .as_deref()
+                .and_then(|p| self.meta.get_or_request(p));
+            rows.push(ProcessRow {
+                pid,
+                ppid: stat.ppid,
+                create_time,
+                instance_key: Some(Arc::from(format!("{pid}:{}", stat.starttime_ticks))),
+                name: Arc::from(stat.comm.as_str()),
+                user_name,
+                path: exe_path,
+                description: file_meta.as_ref().and_then(|m| m.description.clone()),
+                icon: file_meta.as_ref().and_then(|m| m.icon),
+                cpu,
+                cpu_time: cpu_time_ms,
+                counters: ProcessCounters {
+                    cpu_user_time: stat.utime.saturating_mul(1000) / self.clk_tck.max(1),
+                    cpu_kernel_time: stat.stime.saturating_mul(1000) / self.clk_tck.max(1),
+                    peak_working_set: status.vm_peak.max(working_set),
+                    virtual_size: stat.vsize_bytes,
+                    page_faults: stat.minflt.saturating_add(stat.majflt).min(u32::MAX as u64) as u32,
+                    io_read_total: io.read_bytes,
+                    io_write_total: io.write_bytes,
+                    ..Default::default()
+                },
+                private_ws,
+                working_set,
+                commit,
+                io_read: io_read_rate,
+                io_write: io_write_rate,
+                disk_read: Some(io_read_rate),
+                disk_write: Some(io_write_rate),
+                threads: stat.num_threads,
+                handles,
+                session_id: 1,
+                base_priority,
+                io_priority: if self.background {
+                    None
+                } else {
+                    super::actions::get_io_priority(pid)
+                },
+                suspended: stat.state == 'T' || stat.state == 't',
+                core_limits,
+                app_window,
+                windows_process: kernel_proc || status.uid == Some(0),
+                windows_core: kernel_proc,
+                ..Default::default()
+            });
+        }
+
+        self.prev = next_prev;
+        self.app_cache = next_app_cache;
+        self.prev_total_ticks = total_now;
+        self.last_sample_at = Some(started);
+        rows
+    }
+
+    fn cycle_usage(&self) -> Option<&CycleUsage> {
+        None
+    }
+
+    fn taskbar_windows(&self) -> Vec<TaskbarWindow> {
+        Vec::new()
+    }
+
+    fn window_scan(&self) -> WindowScan {
+        WindowScan::default()
+    }
+
+    fn instance(&self, pid: u32) -> Option<(NtBirthTicks, bool, Instant)> {
+        let p = self.prev.get(&pid)?;
+        Some((NtBirthTicks(p.starttime_ticks as i64), false, p.first_seen))
+    }
+}
+
+pub fn classify_app_window(pid: u32, comm: &str, uid: Option<u32>, kernel_proc: bool) -> bool {
+    if pid == std::process::id() {
+        return true;
+    }
+    if kernel_proc || uid == Some(0) {
+        return false;
+    }
+    let lower = comm.to_ascii_lowercase();
+    const BACKGROUND_PREFIXES: &[&str] = &[
+        "kwin_wayland",
+        "kwin_x11",
+        "plasmashell",
+        "kded6",
+        "kded5",
+        "ksmserver",
+        "xdg-desktop-portal",
+        "xwaylandvideobridge",
+        "gmenudbusmenuproxy",
+        "kaccess",
+        "kactivitymanagerd",
+        "kglobalacceld",
+        "org_kde_powerdevil",
+        "polkit-",
+        "ibus-",
+        "fcitx",
+        "gnome-shell",
+        "mutter",
+        "gsd-",
+        "xwayland",
+        "swaybg",
+        "waybar",
+        "bash",
+        "zsh",
+        "fish",
+        "dash",
+        "tmux",
+        "screen",
+        "sshd",
+        "dbus-",
+        "pipewire",
+        "wireplumber",
+        "gvfs",
+        "at-spi",
+        "kwallet",
+        "systemd",
+        "gpg-agent",
+        "ssh-agent",
+        "tracker-",
+        "baloo_file",
+        "akonadi",
+    ];
+    if lower == "sh" || BACKGROUND_PREFIXES.iter().any(|p| lower.starts_with(p)) {
+        return false;
+    }
+    let in_app_slice = if let Ok(cg) = fs::read_to_string(format!("/proc/{pid}/cgroup")) {
+        if cg.contains("/background.slice/") || cg.contains("/session.slice/") {
+            return false;
+        }
+        cg.contains("/app.slice/")
+    } else {
+        false
+    };
+    if in_app_slice {
+        return true;
+    }
+    if let Ok(maps) = fs::read_to_string(format!("/proc/{pid}/maps")) {
+        const GUI_LIBS: &[&str] = &[
+            "libwayland-client",
+            "libX11.so",
+            "libxcb.so",
+            "libQt6Gui",
+            "libQt5Gui",
+            "libgtk-",
+            "libgdk-",
+            "libSDL",
+            "libvulkan.so",
+            "libEGL.so",
+        ];
+        return GUI_LIBS.iter().any(|lib| maps.contains(lib));
+    }
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_proc_pid_stat_with_spaces_and_parens_in_comm() {
+        let line = "4210 (Web Content (GPU)) S 1200 1200 1200 0 -1 4194304 100 0 5 0 250 75 0 0 20 0 12 0 98765 524288000 12345 18446744073709551615 0 0 0 0 0 0 0 0 0 0 0 0 17 3 0 0 0 0 0\n";
+        let stat = parse_proc_pid_stat(line).unwrap();
+        assert_eq!(stat.pid, 4210);
+        assert_eq!(stat.comm, "Web Content (GPU)");
+        assert_eq!(stat.state, 'S');
+        assert_eq!(stat.ppid, 1200);
+        assert_eq!(stat.utime, 250);
+        assert_eq!(stat.stime, 75);
+        assert_eq!(stat.nice, 0);
+        assert_eq!(stat.num_threads, 12);
+        assert_eq!(stat.starttime_ticks, 98765);
+        assert_eq!(stat.vsize_bytes, 524_288_000);
+        assert_eq!(stat.rss_pages, 12345);
+        assert_eq!(stat.minflt, 100);
+        assert_eq!(stat.majflt, 5);
+    }
+
+    #[test]
+    fn handles_stopped_state_and_negative_nice() {
+        let line = "99 (my tool) T 1 1 1 0 -1 0 0 0 0 0 10 20 0 0 10 -10 4 0 500 1024 8 0";
+        let stat = parse_proc_pid_stat(line).unwrap();
+        assert_eq!(stat.pid, 99);
+        assert_eq!(stat.comm, "my tool");
+        assert_eq!(stat.state, 'T');
+        assert_eq!(stat.nice, -10);
+        assert_eq!(stat.num_threads, 4);
+    }
+
+    #[test]
+    fn classifies_app_vs_background_processes() {
+        assert!(classify_app_window(std::process::id(), "argus", Some(1000), false));
+        assert!(!classify_app_window(1, "systemd", Some(0), false));
+        assert!(!classify_app_window(2, "kthreadd", Some(0), true));
+        assert!(!classify_app_window(99999, "bash", Some(1000), false));
+        assert!(!classify_app_window(99999, "plasmashell", Some(1000), false));
+        assert!(!classify_app_window(99999, "kwin_wayland", Some(1000), false));
+        assert!(!classify_app_window(99999, "firefox", Some(0), false));
+    }
+}

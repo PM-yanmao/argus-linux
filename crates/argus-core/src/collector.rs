@@ -248,6 +248,51 @@ impl HardwareSource for HardwareTracker {
 pub type Collector =
     CollectorWith<WinSystemSource, ProcessTracker, GpuProcessTracker, HardwareTracker>;
 
+#[cfg(target_os = "linux")]
+pub type Collector = CollectorWith<
+    crate::linux::LinuxSystemSource,
+    crate::linux::LinuxProcessSource,
+    crate::linux::LinuxGpuSource,
+    crate::linux::LinuxHardwareSource,
+>;
+
+#[cfg(target_os = "linux")]
+impl Collector {
+    /// Creates a Linux collector and takes a priming sample so the first
+    /// snapshot already contains rate deltas.
+    pub fn new(meta: Arc<crate::meta::MetaStore>) -> Self {
+        let system = crate::linux::LinuxSystemSource::new();
+        let btime = system.btime_secs();
+        let mut processes = crate::linux::LinuxProcessSource::new(meta, btime);
+        let _ = processes.sample(system.logical_cpus(), system.precise_idle_fraction());
+        let hardware = crate::linux::LinuxHardwareSource::new();
+        let gpu_processes = Some(crate::linux::LinuxGpuSource::new(hardware.gpu_adapters()));
+        Self::with_sources(system, processes, hardware, gpu_processes)
+    }
+
+    pub fn for_task_manager(meta: Arc<crate::meta::MetaStore>) -> Self {
+        Self::new(meta)
+    }
+
+    pub fn set_signatures(&mut self, store: Arc<crate::signatures::SignatureStore>) {
+        self.processes.set_signatures(store);
+    }
+
+    pub fn set_process_user_names(&mut self, enabled: bool) {
+        self.processes.set_user_names(enabled);
+    }
+
+    pub fn enable_process_network(&mut self, _session_name: &str) -> bool {
+        false
+    }
+
+    pub fn defer_process_network(&mut self, _name: &str, _elevated: bool, _ownership: fn(bool)) {}
+
+    pub fn poll_process_network(&mut self) -> LocalNetworkState {
+        LocalNetworkState::Unknown
+    }
+}
+
 /// Local ETW only. The service can supply readings independently of this state.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -724,7 +769,14 @@ where
         let mut live_console_hosts =
             HashSet::with_capacity(self.console_hosts.len().min(processes.len()));
         for p in &mut processes {
-            p.app_window = apps.contains(&p.pid);
+            #[cfg(target_os = "linux")]
+            {
+                p.app_window = p.app_window || apps.contains(&p.pid);
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                p.app_window = apps.contains(&p.pid);
+            }
             let instance = p.create_time.is_known().then_some((p.pid, p.create_time));
             p.console_host_pid = if let Some(&host_pid) = scan.console_hosts.get(&p.pid) {
                 match host_lookup.get(&host_pid) {

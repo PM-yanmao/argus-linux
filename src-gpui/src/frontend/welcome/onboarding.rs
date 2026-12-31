@@ -13,12 +13,23 @@ use widgets::{ButtonExt, ToastKind, Tone};
 
 impl Desktop {
     pub(super) fn onboarding_steps(&self) -> Vec<&'static str> {
-        let sensors = self.kernel_sensors_supported();
-        values(&configuration()["onboardingSteps"])
-            .iter()
-            .filter_map(Value::as_str)
-            .filter(|step| sensors || *step != "sensors")
-            .collect()
+        #[cfg(target_os = "linux")]
+        {
+            values(&configuration()["onboardingSteps"])
+                .iter()
+                .filter_map(Value::as_str)
+                .filter(|step| matches!(*step, "welcome" | "display" | "tips"))
+                .collect()
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let sensors = self.kernel_sensors_supported();
+            values(&configuration()["onboardingSteps"])
+                .iter()
+                .filter_map(Value::as_str)
+                .filter(|step| sensors || *step != "sensors")
+                .collect()
+        }
     }
 
     pub(in crate::frontend) fn onboarding_next(
@@ -91,6 +102,7 @@ impl Desktop {
         {
             self.act(FrontendAction::CloseOverlay, window, cx);
         }
+        #[cfg(not(target_os = "linux"))]
         self.request(
             crate::app_command::AppCommand::ApplyAdministratorMode,
             None,

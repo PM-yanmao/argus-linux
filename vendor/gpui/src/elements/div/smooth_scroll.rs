@@ -141,6 +141,9 @@ fn spring(motion: Motion, t: f32) -> (f32, Motion) {
 }
 
 thread_local! {
+    #[cfg(target_os = "linux")]
+    static CURVE: Cell<WheelCurve> = const { Cell::new(WheelCurve::Immediate) };
+    #[cfg(not(target_os = "linux"))]
     static CURVE: Cell<WheelCurve> = const { Cell::new(WheelCurve::Spring) };
 }
 

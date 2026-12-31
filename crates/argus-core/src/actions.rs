@@ -252,6 +252,133 @@ impl Priority {
     }
 }
 
+#[cfg(target_os = "linux")]
+impl Priority {
+    fn nice(self) -> i32 {
+        match self {
+            Priority::Idle => 19,
+            Priority::BelowNormal => 10,
+            Priority::Normal => 0,
+            Priority::AboveNormal => -5,
+            Priority::High => -10,
+            Priority::Realtime => -15,
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub fn terminate(
+    pid: u32,
+    create_time: crate::identity::ProcessBirthMs,
+    _allow_critical: bool,
+) -> Result<(), ActionError> {
+    crate::linux::actions::terminate(pid, create_time, false)
+}
+
+#[cfg(target_os = "linux")]
+pub fn terminate_quiet_denied(
+    pid: u32,
+    create_time: crate::identity::ProcessBirthMs,
+    allow_critical: bool,
+) -> Result<(), ActionError> {
+    terminate(pid, create_time, allow_critical)
+}
+
+#[cfg(target_os = "linux")]
+pub fn end_and_wait(
+    targets: &[(u32, crate::identity::ProcessBirthMs)],
+    wait: std::time::Duration,
+) -> usize {
+    crate::linux::actions::end_and_wait(targets, wait)
+}
+
+#[cfg(target_os = "linux")]
+pub fn set_priority(
+    pid: u32,
+    _create_time: crate::identity::ProcessBirthMs,
+    priority: Priority,
+) -> Result<Priority, ActionError> {
+    crate::linux::actions::set_nice(pid, priority.nice())?;
+    Ok(priority)
+}
+
+#[cfg(target_os = "linux")]
+pub fn set_io_priority(
+    pid: u32,
+    _create_time: crate::identity::ProcessBirthMs,
+    priority: IoPriority,
+) -> Result<IoPriority, ActionError> {
+    crate::linux::actions::set_io_priority(pid, priority)?;
+    Ok(crate::linux::actions::get_io_priority(pid).unwrap_or(priority))
+}
+
+#[cfg(target_os = "linux")]
+pub fn set_memory_priority(
+    _pid: u32,
+    _create_time: crate::identity::ProcessBirthMs,
+    _priority: MemoryPriority,
+) -> Result<MemoryPriority, ActionError> {
+    Err(ActionError::Refused)
+}
+
+#[cfg(target_os = "linux")]
+pub fn set_cores(
+    pid: u32,
+    _create_time: crate::identity::ProcessBirthMs,
+    change: &CoreChange,
+) -> Result<CoreLimits, ActionError> {
+    let limits = CoreLimits {
+        affinity: change.affinity.clone().unwrap_or_default(),
+        sets: change.sets.clone().unwrap_or_default(),
+    };
+    crate::linux::actions::set_affinity(pid, &limits)?;
+    Ok(crate::linux::actions::get_affinity(pid).unwrap_or(limits))
+}
+
+#[cfg(target_os = "linux")]
+pub fn set_efficiency_mode(
+    _pid: u32,
+    _create_time: crate::identity::ProcessBirthMs,
+    _on: bool,
+) -> Result<(), ActionError> {
+    Err(ActionError::Refused)
+}
+
+#[cfg(target_os = "linux")]
+pub fn set_suspended(
+    pid: u32,
+    create_time: crate::identity::ProcessBirthMs,
+    suspend: bool,
+) -> Result<(), ActionError> {
+    crate::linux::actions::set_suspended(pid, create_time, suspend)
+}
+
+#[cfg(target_os = "linux")]
+pub fn terminate_tree_with<E: From<ActionError>>(
+    pid: u32,
+    create_time: crate::identity::ProcessBirthMs,
+    mut terminate_one: impl FnMut(u32, crate::identity::ProcessBirthMs) -> Result<(), E>,
+    classify_error: impl Fn(&E) -> (bool, bool),
+) -> Result<TreeKillReport, E> {
+    let mut report = TreeKillReport::default();
+    let order = crate::linux::actions::descendants_post_order(pid);
+    for child in order {
+        match terminate_one(child, create_time) {
+            Ok(()) => report.terminated += 1,
+            Err(err) => {
+                let (not_found, denied) = classify_error(&err);
+                if not_found {
+                    continue;
+                } else {
+                    let _ = denied;
+                    report.failed += 1;
+                }
+            }
+        }
+    }
+    Ok(report)
+}
+
 /// Sets the priority class of a process instance and returns the class it
 /// ended up with: without the privilege to raise base priority (elevation),
 /// Windows quietly turns "realtime" into "high".

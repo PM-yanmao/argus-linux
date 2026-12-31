@@ -445,8 +445,9 @@ impl Desktop {
                     }),
             );
         }
-        body = body
-            .child(
+        #[cfg(not(target_os = "linux"))]
+        {
+            body = body.child(
                 div()
                     .mt(px(12.))
                     .flex()
@@ -456,14 +457,15 @@ impl Desktop {
                     .text_color(p.muted)
                     .child(self.shortcut_keys("Ctrl+Shift+Esc"))
                     .child(label("settings.shortcuts.taskManager")),
-            )
-            .child(
-                div()
-                    .mt(px(12.))
-                    .text_size(theme::font(12.))
-                    .text_color(p.faint)
-                    .child(label("settings.shortcuts.inputHint")),
             );
+        }
+        body = body.child(
+            div()
+                .mt(px(12.))
+                .text_size(theme::font(12.))
+                .text_color(p.faint)
+                .child(label("settings.shortcuts.inputHint")),
+        );
         let header = div()
             .flex()
             .items_center()

@@ -15,7 +15,12 @@ use std::{
     },
 };
 pub use url::Url;
+#[cfg(windows)]
 use windows::Win32::{Foundation::HWND, UI::WindowsAndMessaging::*};
+#[cfg(not(windows))]
+pub type NativeHwnd = isize;
+#[cfg(windows)]
+pub type NativeHwnd = HWND;
 
 pub type Result<T> = anyhow::Result<T>;
 pub use argus_app::channel::Channel;
@@ -53,11 +58,38 @@ impl Paths {
         {
             return Ok(PathBuf::from(root).join(base).join(&self.id));
         }
-        Ok(PathBuf::from(
-            variable(base)
-                .ok_or_else(|| anyhow::anyhow!("application data directory unavailable"))?,
-        )
-        .join(&self.id))
+        #[cfg(windows)]
+        {
+            return Ok(PathBuf::from(
+                variable(base)
+                    .ok_or_else(|| anyhow::anyhow!("application data directory unavailable"))?,
+            )
+            .join(&self.id));
+        }
+        #[cfg(not(windows))]
+        {
+            let xdg = match base {
+                "APPDATA" => variable("XDG_CONFIG_HOME")
+                    .filter(|v| !v.is_empty())
+                    .map(PathBuf::from)
+                    .or_else(|| {
+                        variable("HOME")
+                            .filter(|v| !v.is_empty())
+                            .map(|h| PathBuf::from(h).join(".config"))
+                    }),
+                _ => variable("XDG_DATA_HOME")
+                    .filter(|v| !v.is_empty())
+                    .map(PathBuf::from)
+                    .or_else(|| {
+                        variable("HOME")
+                            .filter(|v| !v.is_empty())
+                            .map(|h| PathBuf::from(h).join(".local/share"))
+                    }),
+            };
+            Ok(xdg
+                .ok_or_else(|| anyhow::anyhow!("application data directory unavailable"))?
+                .join(&self.id))
+        }
     }
     pub fn app_config_dir(&self) -> Result<PathBuf> {
         self.directory("APPDATA")
@@ -377,16 +409,33 @@ impl HostServices {
     pub fn set_instance_hwnd(&self, hwnd: isize) {
         self.0.instance_hwnd.store(hwnd, Ordering::Release);
     }
-    pub fn take_instance_hwnd(&self) -> Option<HWND> {
+    pub fn take_instance_hwnd(&self) -> Option<NativeHwnd> {
         let value = self.0.instance_hwnd.swap(0, Ordering::AcqRel);
-        (value != 0).then_some(HWND(value as _))
+        #[cfg(windows)]
+        {
+            return (value != 0).then_some(HWND(value as _));
+        }
+        #[cfg(not(windows))]
+        {
+            (value != 0).then_some(value)
+        }
     }
-    pub fn bind_window(&self, hwnd: HWND) {
+    pub fn bind_window(&self, hwnd: NativeHwnd) {
+        #[cfg(windows)]
         self.0.hwnd.store(hwnd.0 as isize, Ordering::Release);
+        #[cfg(not(windows))]
+        self.0.hwnd.store(hwnd, Ordering::Release);
     }
-    pub fn hwnd(&self) -> Option<HWND> {
+    pub fn hwnd(&self) -> Option<NativeHwnd> {
         let value = self.0.hwnd.load(Ordering::Acquire);
-        (value != 0).then_some(HWND(value as _))
+        #[cfg(windows)]
+        {
+            return (value != 0).then_some(HWND(value as _));
+        }
+        #[cfg(not(windows))]
+        {
+            (value != 0).then_some(value)
+        }
     }
     pub fn get_window(&self, label: &str) -> Option<NativeWindow> {
         (label == "main" && self.0.hwnd.load(Ordering::Acquire) != 0)
@@ -433,47 +482,74 @@ pub struct NativeWindow {
 impl NativeWindow {
     /// GPUI defers hidden-window placement until activation. Size it without showing or activating it.
     pub fn prepare_hidden_size(&self, width: f32, height: f32) -> Result<()> {
-        use windows::Win32::{Foundation::RECT, UI::HiDpi::GetDpiForWindow};
-        unsafe {
-            let hwnd = self.hwnd()?;
-            let mut client = RECT::default();
-            let mut frame = RECT::default();
-            GetClientRect(hwnd, &mut client)?;
-            GetWindowRect(hwnd, &mut frame)?;
-            let scale = GetDpiForWindow(hwnd) as f32 / 96.;
-            SetWindowPos(
-                hwnd,
-                None,
-                0,
-                0,
-                (width * scale).round() as i32 + frame.right - frame.left - client.right,
-                (height * scale).round() as i32 + frame.bottom - frame.top - client.bottom,
-                SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOMOVE,
-            )?;
+        #[cfg(windows)]
+        {
+            use windows::Win32::{Foundation::RECT, UI::HiDpi::GetDpiForWindow};
+            unsafe {
+                let hwnd = self.hwnd()?;
+                let mut client = RECT::default();
+                let mut frame = RECT::default();
+                GetClientRect(hwnd, &mut client)?;
+                GetWindowRect(hwnd, &mut frame)?;
+                let scale = GetDpiForWindow(hwnd) as f32 / 96.;
+                SetWindowPos(
+                    hwnd,
+                    None,
+                    0,
+                    0,
+                    (width * scale).round() as i32 + frame.right - frame.left - client.right,
+                    (height * scale).round() as i32 + frame.bottom - frame.top - client.bottom,
+                    SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOMOVE,
+                )?;
+            }
         }
+        #[cfg(not(windows))]
+        let _ = (width, height);
         Ok(())
     }
-    pub fn hwnd(&self) -> Result<HWND> {
+    pub fn hwnd(&self) -> Result<NativeHwnd> {
         let value = self.host.0.hwnd.load(Ordering::Acquire);
         anyhow::ensure!(value != 0, "window unavailable");
-        Ok(HWND(value as _))
+        #[cfg(windows)]
+        {
+            return Ok(HWND(value as _));
+        }
+        #[cfg(not(windows))]
+        {
+            Ok(value)
+        }
     }
     pub fn app_handle(&self) -> &Host {
         &self.host
     }
 
     pub fn is_visible(&self) -> Result<bool> {
-        Ok(unsafe { IsWindowVisible(self.hwnd()?).as_bool() })
+        #[cfg(windows)]
+        {
+            return Ok(unsafe { IsWindowVisible(self.hwnd()?).as_bool() });
+        }
+        #[cfg(not(windows))]
+        Ok(true)
     }
     pub fn is_minimized(&self) -> Result<bool> {
-        Ok(unsafe { IsIconic(self.hwnd()?).as_bool() })
+        #[cfg(windows)]
+        {
+            return Ok(unsafe { IsIconic(self.hwnd()?).as_bool() });
+        }
+        #[cfg(not(windows))]
+        Ok(false)
     }
 
     pub fn set_title(&self, title: &str) -> Result<()> {
-        let text: Vec<u16> = title.encode_utf16().chain(Some(0)).collect();
-        unsafe {
-            SetWindowTextW(self.hwnd()?, windows::core::PCWSTR(text.as_ptr()))?;
+        #[cfg(windows)]
+        {
+            let text: Vec<u16> = title.encode_utf16().chain(Some(0)).collect();
+            unsafe {
+                SetWindowTextW(self.hwnd()?, windows::core::PCWSTR(text.as_ptr()))?;
+            }
         }
+        #[cfg(not(windows))]
+        let _ = title;
         Ok(())
     }
     pub fn set_focus(&self) -> Result<()> {

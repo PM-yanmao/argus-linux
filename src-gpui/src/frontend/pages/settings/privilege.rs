@@ -1056,6 +1056,111 @@ impl Desktop {
     }
 
     /// Running Argus as administrator through the one-time grant.
+    #[cfg(target_os = "linux")]
+    pub(super) fn linux_privilege_card(
+        &self,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> SectionCard {
+        let is_zh = argus_core::i18n::shown_tag().starts_with("zh");
+        let elevated = self.held.info.elevated;
+        let busy = self.overlay.busy.contains("administrator");
+        let title = if is_zh {
+            "管理员权限（sudo / pkexec）"
+        } else {
+            "Root privileges (sudo / pkexec)"
+        }
+        .to_owned();
+        let desc = if is_zh {
+            "获取 root 权限以管理所有系统进程、读取受限 DMI/IO 信息及直接控制系统服务。"
+        } else {
+            "Run with root privileges to manage all system processes, read restricted DMI/I/O telemetry, and control system services directly."
+        }
+        .to_owned();
+        let state = if busy {
+            if is_zh {
+                "正在请求授权…"
+            } else {
+                "Requesting authorization…"
+            }
+        } else if elevated {
+            if is_zh {
+                "已获取 root 权限（UID 0）"
+            } else {
+                "Running as root (UID 0)"
+            }
+        } else if is_zh {
+            "当前为标准用户权限"
+        } else {
+            "Running as standard user"
+        }
+        .to_owned();
+        let tone = if busy {
+            "busy"
+        } else if elevated {
+            "ok"
+        } else {
+            "muted"
+        };
+        let note_text = if is_zh {
+            "在标准权限下控制 systemd 服务也会自动弹出 pkexec 授权对话框；也可以在终端使用 sudo -E argus-taskmanager 直接启动。"
+        } else {
+            "Controlling systemd services automatically prompts via pkexec under standard rights. You can also launch from a terminal with sudo -E argus-taskmanager."
+        };
+        let note = div().child(note_text).into_any_element();
+        let error = self
+            .overlay
+            .errors
+            .get("administrator")
+            .cloned()
+            .or_else(|| self.overlay.errors.get("administratorStatus").cloned());
+        let error = self.card_error_opt("administrator", error, cx);
+        let mut controls = Vec::new();
+        if !elevated {
+            let btn_label = if is_zh {
+                "以管理员权限重启"
+            } else {
+                "Restart as root"
+            };
+            controls.push(
+                self.btn("linux-elevate", btn_label, Some("ShieldIcon"), Tone::Accent)
+                    .inert(busy)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        if this.overlay.busy.contains("administrator") {
+                            return;
+                        }
+                        this.overlay.errors.remove("administrator");
+                        this.overlay.busy.insert("administrator".into());
+                        this.request(
+                            crate::app_command::AppCommand::SetAdministratorMode {
+                                enabled: true,
+                                defer: false,
+                                repair: None,
+                            },
+                            Some(Answer::Administrator),
+                            crate::app_command::RequestMeta::default(),
+                            window,
+                            cx,
+                        );
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+            );
+        }
+        self.feature(
+            "administrator",
+            "ShieldIcon",
+            title,
+            desc,
+            state,
+            tone,
+            note,
+            error,
+            controls,
+            None,
+        )
+    }
+
     pub(in crate::frontend) fn administrator_card(
         &self,
         window: &mut Window,

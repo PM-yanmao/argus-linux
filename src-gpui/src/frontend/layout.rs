@@ -766,8 +766,12 @@ impl Desktop {
                 }
             });
         for (index, (page, glyph)) in PAGES.iter().enumerate() {
-            // Components, Settings and About sit apart at the end.
-            if *page == Page::Components {
+            // Components (on Windows), Settings and About sit apart at the end.
+            #[cfg(not(target_os = "linux"))]
+            let split = *page == Page::Components;
+            #[cfg(target_os = "linux")]
+            let split = *page == Page::Settings;
+            if split {
                 items = items.child(div().flex_1());
             }
             items = items.child(entry(index, *page, glyph));
@@ -1167,7 +1171,9 @@ impl Desktop {
                 d.child(controls)
                     .child(div().w(px(1.)).h(px(20.)).mx_1().bg(p.stroke))
             })
-            .child(self.window_picker_button(cx))
+            .when(!cfg!(target_os = "linux"), |d| {
+                d.child(self.window_picker_button(cx))
+            })
             .child(self.more_button(cx))
             .child(probe(0));
         let stretch = div()
@@ -1431,6 +1437,7 @@ impl Desktop {
 
     fn open_more_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut items = vec![
+            #[cfg(not(target_os = "linux"))]
             MenuItem::new(
                 label("shell.more.runTask"),
                 FrontendAction::Dialog("task".into(), json!({})),
@@ -1529,6 +1536,7 @@ impl Desktop {
                 .icon("StarIcon"),
             );
         }
+        #[cfg(not(target_os = "linux"))]
         if self.nav.page == Page::Services {
             items.push(
                 MenuItem::new(

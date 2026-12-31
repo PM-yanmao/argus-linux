@@ -121,6 +121,7 @@ impl Drop for Startup {
 }
 
 pub(crate) fn start(started: Instant, entry: Option<Entry>) -> Startup {
+    #[cfg(windows)]
     if let Some(entry) = entry {
         use gpui_windows::ui_activity::{Milestone, observe_startup};
         let timeline = TIMELINE.get_or_init(|| Timeline::new(started, entry));
@@ -132,6 +133,8 @@ pub(crate) fn start(started: Instant, entry: Option<Entry>) -> Startup {
             });
         });
     }
+    #[cfg(not(windows))]
+    let _ = (started, entry);
     Startup
 }
 

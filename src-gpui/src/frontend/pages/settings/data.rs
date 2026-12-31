@@ -54,45 +54,48 @@ impl Desktop {
             "settings.data.intervalDesc",
             vec![interval],
         ));
-        // The tray's interval is on the Components page.
-        cards.push(self.background_card(
-            "settings",
-            "minimizedInterval",
-            "MinimizeIcon",
-            "minimized",
-            window,
-            cx,
-        ));
-        let minutes = self.release_hidden_minutes();
-        let release = self.select(
-            "settings-release-hidden",
-            label("settings.data.releaseHidden.title"),
-            RELEASE_HIDDEN_MINUTES
-                .iter()
-                .map(|m| match m {
-                    0 => label("settings.data.releaseHidden.never"),
-                    _ => tr!("settings.data.releaseHidden.option", minutes = *m),
-                })
-                .collect(),
-            RELEASE_HIDDEN_MINUTES.iter().position(|m| *m == minutes),
-            false,
-            move |this, index, window, cx| {
-                this.preference(
-                    "memory.releaseHidden",
-                    json!(RELEASE_HIDDEN_MINUTES[index]),
-                    window,
-                    cx,
-                );
-            },
-            cx,
-        );
-        cards.push(self.setting_text(
-            "releaseHidden",
-            "MemoryIcon",
-            "settings.data.releaseHidden.title",
-            "settings.data.releaseHidden.desc",
-            vec![release],
-        ));
+        // The tray's interval is on the Components page (Windows).
+        #[cfg(not(target_os = "linux"))]
+        {
+            cards.push(self.background_card(
+                "settings",
+                "minimizedInterval",
+                "MinimizeIcon",
+                "minimized",
+                window,
+                cx,
+            ));
+            let minutes = self.release_hidden_minutes();
+            let release = self.select(
+                "settings-release-hidden",
+                label("settings.data.releaseHidden.title"),
+                RELEASE_HIDDEN_MINUTES
+                    .iter()
+                    .map(|m| match m {
+                        0 => label("settings.data.releaseHidden.never"),
+                        _ => tr!("settings.data.releaseHidden.option", minutes = *m),
+                    })
+                    .collect(),
+                RELEASE_HIDDEN_MINUTES.iter().position(|m| *m == minutes),
+                false,
+                move |this, index, window, cx| {
+                    this.preference(
+                        "memory.releaseHidden",
+                        json!(RELEASE_HIDDEN_MINUTES[index]),
+                        window,
+                        cx,
+                    );
+                },
+                cx,
+            );
+            cards.push(self.setting_text(
+                "releaseHidden",
+                "MemoryIcon",
+                "settings.data.releaseHidden.title",
+                "settings.data.releaseHidden.desc",
+                vec![release],
+            ));
+        }
         let byte_unit = ByteUnit::load(&self.prefs);
         let byte_units = self.select(
             "settings-byte-unit",
@@ -293,15 +296,23 @@ impl Desktop {
     /// and so keeps sampling at the refresh interval instead of `away`'s;
     /// none while that is the refresh interval anyway.
     fn background_superseded(&self, away: &str) -> Option<(bool, bool)> {
-        let settings = &self.held.settings;
-        if background_interval(settings, away) == self.interval {
+        #[cfg(target_os = "linux")]
+        {
+            let _ = away;
             return None;
         }
-        // As `sync_monitors` and `shell::apply_taskbar_monitor` decide.
-        let desktop =
-            settings.desktop_monitor.enabled && !settings.desktop_monitor.metrics.is_empty();
-        let taskbar = settings.taskbar_monitor.enabled;
-        (desktop || taskbar).then_some((desktop, taskbar))
+        #[cfg(not(target_os = "linux"))]
+        {
+            let settings = &self.held.settings;
+            if background_interval(settings, away) == self.interval {
+                return None;
+            }
+            // As `sync_monitors` and `shell::apply_taskbar_monitor` decide.
+            let desktop =
+                settings.desktop_monitor.enabled && !settings.desktop_monitor.metrics.is_empty();
+            let taskbar = settings.taskbar_monitor.enabled;
+            (desktop || taskbar).then_some((desktop, taskbar))
+        }
     }
 
     /// Which monitors keep the refresh interval, and how often that samples.

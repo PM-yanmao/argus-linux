@@ -2117,6 +2117,13 @@ impl Desktop {
         self.nav.icon_motions.set_still(!motion);
         // Reduced motion scrolls without a glide: the wheel, page keys and
         // track clicks land in the next frame instead of following the spring.
+        // On Linux, gpui_platform_linux does not implement PlatformWindow::frame_waker,
+        // so Immediate ensures mouse wheel notches always scroll on the next frame.
+        #[cfg(target_os = "linux")]
+        gpui_kit::gpui::smooth_scroll::set_curve(
+            gpui_kit::gpui::smooth_scroll::WheelCurve::Immediate,
+        );
+        #[cfg(not(target_os = "linux"))]
         gpui_kit::gpui::smooth_scroll::set_curve(if motion {
             gpui_kit::gpui::smooth_scroll::WheelCurve::Spring
         } else {

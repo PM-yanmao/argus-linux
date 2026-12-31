@@ -1,0 +1,59 @@
+%global debug_package %{nil}
+
+Name:           argus-taskmanager
+Version:        0.10.1
+Release:        1%{?dist}
+Summary:        Native system monitor and task manager
+License:        AGPL-3.0-or-later
+URL:            https://github.com/PM-yanmao/argus-linux
+
+Requires:       hicolor-icon-theme
+Suggests:       polkit
+Suggests:       iw
+
+%description
+Argus is a native desktop system monitor and task manager ported to Linux
+with a GPUI interface, hardware telemetry (CPU, memory, disks, network
+adapters, Intel/AMD/NVIDIA GPUs, and NPUs), systemd service management,
+and native StatusNotifierItem system tray support.
+
+%prep
+cp -f %{_sourcedir}/LICENSE .
+
+%install
+rm -rf %{buildroot}
+install -Dm755 %{_sourcedir}/argus %{buildroot}%{_bindir}/argus-taskmanager
+install -Dm644 %{_sourcedir}/dev.argus.taskmanager.desktop \
+    %{buildroot}%{_datadir}/applications/dev.argus.taskmanager.desktop
+install -Dm644 %{_sourcedir}/dev.argus.taskmanager.policy \
+    %{buildroot}%{_datadir}/polkit-1/actions/dev.argus.taskmanager.policy
+for sz in 16 32 48 64 256; do
+    install -Dm644 %{_sourcedir}/icon-${sz}.png \
+        %{buildroot}%{_datadir}/icons/hicolor/${sz}x${sz}/apps/dev.argus.taskmanager.png
+done
+
+%post
+/usr/bin/gtk-update-icon-cache -q -f -t %{_datadir}/icons/hicolor 2>/dev/null || :
+/usr/bin/update-desktop-database -q %{_datadir}/applications 2>/dev/null || :
+
+%postun
+if [ $1 -eq 0 ]; then
+    /usr/bin/gtk-update-icon-cache -q -f -t %{_datadir}/icons/hicolor 2>/dev/null || :
+    /usr/bin/update-desktop-database -q %{_datadir}/applications 2>/dev/null || :
+fi
+
+%files
+%license LICENSE
+%{_bindir}/argus-taskmanager
+%{_datadir}/applications/dev.argus.taskmanager.desktop
+%{_datadir}/polkit-1/actions/dev.argus.taskmanager.policy
+%{_datadir}/icons/hicolor/16x16/apps/dev.argus.taskmanager.png
+%{_datadir}/icons/hicolor/32x32/apps/dev.argus.taskmanager.png
+%{_datadir}/icons/hicolor/48x48/apps/dev.argus.taskmanager.png
+%{_datadir}/icons/hicolor/64x64/apps/dev.argus.taskmanager.png
+%{_datadir}/icons/hicolor/256x256/apps/dev.argus.taskmanager.png
+
+%changelog
+* Thu Dec 31 2026 PM-yanmao <48381226+PM-yanmao@users.noreply.github.com> - 0.10.1-1
+- Initial Fedora RPM package with Intel/AMD/NVIDIA support, NPU telemetry,
+  XDG process icons, native tray, and pkexec/sudo privilege support.

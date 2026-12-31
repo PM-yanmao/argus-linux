@@ -33,7 +33,8 @@ pub(in crate::frontend) use animation::AdapterListing;
 pub(in crate::frontend) use cards::BODY_INDENT;
 pub(in crate::frontend) use plugins::PluginPanel;
 
-pub(super) const SECTIONS: [&str; 10] = [
+#[cfg(not(target_os = "linux"))]
+pub(super) const SECTIONS: &[&str] = &[
     "language",
     "startup",
     "hotkey",
@@ -43,6 +44,17 @@ pub(super) const SECTIONS: [&str; 10] = [
     "ai",
     "rules",
     "update",
+    "transfer",
+];
+#[cfg(target_os = "linux")]
+pub(super) const SECTIONS: &[&str] = &[
+    "language",
+    "startup",
+    "hotkey",
+    "privilege",
+    "motion",
+    "data",
+    "rules",
     "transfer",
 ];
 fn section_icon(section: &str) -> &'static str {
@@ -95,20 +107,7 @@ impl Desktop {
                 window,
                 cx,
             );
-            self.request(
-                AppCommand::TaskManagerStatus,
-                Some(Answer::Taskmgr),
-                RequestMeta::default(),
-                window,
-                cx,
-            );
-            self.request(
-                AppCommand::PrivilegedServiceStatus,
-                Some(Answer::Privilege),
-                RequestMeta::default(),
-                window,
-                cx,
-            );
+            #[cfg(target_os = "linux")]
             self.request(
                 AppCommand::AdministratorStatus,
                 Some(Answer::Administrator),
@@ -116,16 +115,41 @@ impl Desktop {
                 window,
                 cx,
             );
-            self.request(
-                AppCommand::UpdateStatus,
-                Some(Answer::Updates),
-                RequestMeta::default(),
-                window,
-                cx,
-            );
-            self.read_graphics_adapters(cx);
+            #[cfg(not(target_os = "linux"))]
+            {
+                self.request(
+                    AppCommand::TaskManagerStatus,
+                    Some(Answer::Taskmgr),
+                    RequestMeta::default(),
+                    window,
+                    cx,
+                );
+                self.request(
+                    AppCommand::PrivilegedServiceStatus,
+                    Some(Answer::Privilege),
+                    RequestMeta::default(),
+                    window,
+                    cx,
+                );
+                self.request(
+                    AppCommand::AdministratorStatus,
+                    Some(Answer::Administrator),
+                    RequestMeta::default(),
+                    window,
+                    cx,
+                );
+                self.request(
+                    AppCommand::UpdateStatus,
+                    Some(Answer::Updates),
+                    RequestMeta::default(),
+                    window,
+                    cx,
+                );
+                self.read_graphics_adapters(cx);
+            }
             self.read_plugins(window, cx);
         }
+        #[cfg(not(target_os = "linux"))]
         self.request(
             crate::app_command::AppCommand::AiAccessStatus,
             Some(Answer::AiAccess),
@@ -188,7 +212,8 @@ impl Desktop {
                 && status.version.is_some()
         });
         let sections = SECTIONS
-            .into_iter()
+            .iter()
+            .copied()
             .map(|section| RailSection {
                 headed: true,
                 entry: RailEntry {
@@ -386,7 +411,7 @@ impl Desktop {
                     window,
                     cx,
                 );
-                if self.portable() {
+                if !cfg!(target_os = "linux") && self.portable() {
                     let title = label("settings.startup.autostart.title");
                     let desc = label("settings.startup.autostart.desc");
                     let note = label("settings.startup.autostart.portableNote");
@@ -425,10 +450,12 @@ impl Desktop {
                     ));
                 }
                 cards.push(self.start_page_setting(cx));
-                // The tray's settings are on the Components page.
+                // The tray's settings are on the Components page (Windows).
+                #[cfg(not(target_os = "linux"))]
                 cards.push(self.components_link(cx));
             }
             "hotkey" => {
+                #[cfg(not(target_os = "linux"))]
                 cards.push(self.hotkey_card(window, cx));
                 let view = self
                     .btn(
@@ -459,64 +486,72 @@ impl Desktop {
                 ));
             }
             "privilege" => {
-                cards.push(self.administrator_card(window, cx));
-                cards.push(self.service_card(cx));
-                if self.kernel_sensors_supported() {
-                    cards.push(self.sensors_card(window, cx));
-                }
-                cards.push(self.task_manager_card(cx));
-                if self.portable() {
-                    cards.push(self.portable_cleanup_card(cx));
+                #[cfg(target_os = "linux")]
+                cards.push(self.linux_privilege_card(window, cx));
+                #[cfg(not(target_os = "linux"))]
+                {
+                    cards.push(self.administrator_card(window, cx));
+                    cards.push(self.service_card(cx));
+                    if self.kernel_sensors_supported() {
+                        cards.push(self.sensors_card(window, cx));
+                    }
+                    cards.push(self.task_manager_card(cx));
+                    if self.portable() {
+                        cards.push(self.portable_cleanup_card(cx));
+                    }
                 }
             }
             "motion" => {
-                let window_motion = self.toggle(
-                    "window-motion",
-                    label("settings.motion.window.title"),
-                    crate::window_motion::enabled(),
-                    false,
-                    |this, on, window, cx| {
-                        this.preference(
-                            "windowMotion",
-                            json!(if on { "on" } else { "off" }),
-                            window,
-                            cx,
-                        );
-                    },
-                    window,
-                    cx,
-                );
-                cards.push(self.setting_text(
-                    "windowMotion",
-                    "AppIcon",
-                    "settings.motion.window.title",
-                    "settings.motion.window.desc",
-                    vec![window_motion],
-                ));
-                // The Task Manager entries fade in only with the window fades on;
-                // the choice is kept while they are off.
-                use crate::frontend::backend::TASK_MANAGER_FADE;
-                let task_manager_fade = self.toggle(
-                    "task-manager-fade",
-                    label("settings.motion.taskManager.title"),
-                    self.prefs.get::<bool>(TASK_MANAGER_FADE, false),
-                    false,
-                    |this, on, window, cx| {
-                        this.preference(TASK_MANAGER_FADE, json!(on), window, cx);
-                    },
-                    window,
-                    cx,
-                );
-                cards.push(
-                    self.setting_text(
-                        "taskManagerFade",
-                        "KeyboardIcon",
-                        "settings.motion.taskManager.title",
-                        "settings.motion.taskManager.desc",
-                        vec![task_manager_fade],
-                    )
-                    .folded("taskManagerFade", crate::window_motion::enabled()),
-                );
+                #[cfg(not(target_os = "linux"))]
+                {
+                    let window_motion = self.toggle(
+                        "window-motion",
+                        label("settings.motion.window.title"),
+                        crate::window_motion::enabled(),
+                        false,
+                        |this, on, window, cx| {
+                            this.preference(
+                                "windowMotion",
+                                json!(if on { "on" } else { "off" }),
+                                window,
+                                cx,
+                            );
+                        },
+                        window,
+                        cx,
+                    );
+                    cards.push(self.setting_text(
+                        "windowMotion",
+                        "AppIcon",
+                        "settings.motion.window.title",
+                        "settings.motion.window.desc",
+                        vec![window_motion],
+                    ));
+                    // The Task Manager entries fade in only with the window fades on;
+                    // the choice is kept while they are off.
+                    use crate::frontend::backend::TASK_MANAGER_FADE;
+                    let task_manager_fade = self.toggle(
+                        "task-manager-fade",
+                        label("settings.motion.taskManager.title"),
+                        self.prefs.get::<bool>(TASK_MANAGER_FADE, false),
+                        false,
+                        |this, on, window, cx| {
+                            this.preference(TASK_MANAGER_FADE, json!(on), window, cx);
+                        },
+                        window,
+                        cx,
+                    );
+                    cards.push(
+                        self.setting_text(
+                            "taskManagerFade",
+                            "KeyboardIcon",
+                            "settings.motion.taskManager.title",
+                            "settings.motion.taskManager.desc",
+                            vec![task_manager_fade],
+                        )
+                        .folded("taskManagerFade", crate::window_motion::enabled()),
+                    );
+                }
                 let motion = self.motion_toggle("ui-motion", window, cx);
                 cards.push(self.setting_text(
                     "uiMotion",
@@ -533,44 +568,49 @@ impl Desktop {
                     "settings.motion.chart.desc",
                     vec![chart],
                 ));
-                let acceleration_on = self.held.settings.hardware_acceleration;
-                let acceleration = self.toggle(
-                    "hardwareAcceleration",
-                    label("settings.motion.acceleration.title"),
-                    acceleration_on,
-                    false,
-                    |this, on, window, cx| {
-                        this.request(
-                            crate::app_command::AppCommand::SetHardwareAcceleration { enabled: on },
-                            Some(Answer::Settings),
-                            crate::app_command::RequestMeta::default(),
-                            window,
-                            cx,
-                        );
-                    },
-                    window,
-                    cx,
-                );
-                cards.push(self.setting_text(
-                    "hardwareAcceleration",
-                    "GpuIcon",
-                    "settings.motion.acceleration.title",
-                    "settings.motion.acceleration.desc",
-                    vec![acceleration],
-                ));
-                // Which graphics card draws matters only while one does; the
-                // choice is kept for when it does again.
-                let gpu = self.gpu_select(!acceleration_on, cx);
-                cards.push(
-                    self.setting_text(
-                        "graphicsAdapter",
+                #[cfg(not(target_os = "linux"))]
+                {
+                    let acceleration_on = self.held.settings.hardware_acceleration;
+                    let acceleration = self.toggle(
+                        "hardwareAcceleration",
+                        label("settings.motion.acceleration.title"),
+                        acceleration_on,
+                        false,
+                        |this, on, window, cx| {
+                            this.request(
+                                crate::app_command::AppCommand::SetHardwareAcceleration {
+                                    enabled: on,
+                                },
+                                Some(Answer::Settings),
+                                crate::app_command::RequestMeta::default(),
+                                window,
+                                cx,
+                            );
+                        },
+                        window,
+                        cx,
+                    );
+                    cards.push(self.setting_text(
+                        "hardwareAcceleration",
                         "GpuIcon",
-                        "settings.motion.gpu.title",
-                        "settings.motion.gpu.desc",
-                        vec![gpu],
-                    )
-                    .folded("graphicsAdapter", acceleration_on),
-                );
+                        "settings.motion.acceleration.title",
+                        "settings.motion.acceleration.desc",
+                        vec![acceleration],
+                    ));
+                    // Which graphics card draws matters only while one does; the
+                    // choice is kept for when it does again.
+                    let gpu = self.gpu_select(!acceleration_on, cx);
+                    cards.push(
+                        self.setting_text(
+                            "graphicsAdapter",
+                            "GpuIcon",
+                            "settings.motion.gpu.title",
+                            "settings.motion.gpu.desc",
+                            vec![gpu],
+                        )
+                        .folded("graphicsAdapter", acceleration_on),
+                    );
+                }
             }
             "data" => self.data_cards(&mut cards, window, cx),
             "ai" => self.ai_cards(&mut cards, window, cx),

@@ -351,6 +351,8 @@ mod native {
 
 #[cfg(windows)]
 pub use native::*;
+#[cfg(target_os = "linux")]
+pub use crate::linux::details::{query, query_instance};
 
 #[cfg(test)]
 mod tests {

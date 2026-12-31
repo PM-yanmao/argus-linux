@@ -191,9 +191,7 @@ impl Desktop {
             // Closing the window asked to keep Argus running: it closes now
             // as it would have with the setting on.
             PendingCommand::Unit("set_close_to_tray") if meta.keep_running => {
-                if let Some(main) = self.host.get_window("main") {
-                    crate::shell::hide_main(&main);
-                }
+                crate::shell::hide_main(&self.host);
             }
             PendingCommand::Unit("set_theme") => {
                 let saved = self.host.settings().get();

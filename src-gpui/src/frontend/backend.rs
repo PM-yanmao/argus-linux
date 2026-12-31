@@ -1015,6 +1015,7 @@ impl Desktop {
     pub(in crate::frontend) fn poll_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.nav.page {
             Page::Processes => {
+                #[cfg(not(target_os = "linux"))]
                 self.request(
                     AppCommand::DesktopShell,
                     Some(Answer::DesktopShell),
@@ -1030,6 +1031,7 @@ impl Desktop {
                     cx,
                 );
                 // The process menu's "Debug" follows a debugger installed or removed meanwhile.
+                #[cfg(not(target_os = "linux"))]
                 self.request(
                     AppCommand::RegisteredDebugger,
                     Some(Answer::Debugger),

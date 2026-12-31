@@ -45,6 +45,13 @@ impl Desktop {
     /// Manager does: Control Panel's User Accounts, and signing the user out
     /// (asked about first). Nothing for the system's group.
     pub(in crate::frontend) fn user_menu(&self, row: &Row) -> Vec<MenuItem> {
+        #[cfg(target_os = "linux")]
+        {
+            let _ = row;
+            return Vec::new();
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
         let Some(heading) = row.user.filter(|heading| !heading.system) else {
             return Vec::new();
         };
@@ -97,6 +104,7 @@ impl Desktop {
             .icon("AccountsIcon"),
             sign_out,
         ]
+        }
     }
 
     /// Signs the user of a confirmed `signOut` dialog out. A fixture never

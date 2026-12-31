@@ -267,6 +267,10 @@ impl Desktop {
                 Some(self.history_badge(None, label("settings.data.history.record.alwaysBadge"))),
             ));
         for (key, service, recorded) in GROUPS {
+            #[cfg(target_os = "linux")]
+            if key == "processNetwork" {
+                continue;
+            }
             if key == "npus"
                 && self
                     .snapshot
@@ -277,6 +281,12 @@ impl Desktop {
                 continue;
             }
             let on = recorded(&settings.history_record);
+            #[cfg(target_os = "linux")]
+            let badge: Option<AnyElement> = {
+                let _ = (service, ready);
+                None
+            };
+            #[cfg(not(target_os = "linux"))]
             let badge = service.then(|| {
                 if ready {
                     self.history_badge(
@@ -346,13 +356,23 @@ impl Desktop {
                 )
             })
             .into_any_element();
-        self.setting_with_body(
+        #[cfg(target_os = "linux")]
+        let card = self.setting_with_body_opt(
+            "historyRecord",
+            "LayersIcon",
+            "settings.data.history.record.title",
+            None,
+            body,
+        );
+        #[cfg(not(target_os = "linux"))]
+        let card = self.setting_with_body(
             "historyRecord",
             "LayersIcon",
             "settings.data.history.record.title",
             "settings.data.history.record.desc",
             body,
-        )
+        );
+        card
     }
 
     /// A quiet framed note beside an option: always recorded, or the service.

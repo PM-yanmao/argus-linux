@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+TOPDIR="$ROOT/target/rpmbuild"
+SOURCES="$TOPDIR/SOURCES"
+SPEC="$ROOT/packaging/linux/argus.spec"
+BIN="$ROOT/target/release/argus"
+DIST="$ROOT/dist"
+
+if [[ ! -x "$BIN" ]]; then
+    echo "Release binary missing: $BIN" >&2
+    exit 1
+fi
+
+rm -rf "$TOPDIR"
+mkdir -p "$TOPDIR"/{BUILD,BUILDROOT,RPMS,SOURCES,SPECS,SRPMS,tmp} "$DIST"
+
+cp "$BIN" "$SOURCES/argus"
+cp "$ROOT/LICENSE" "$SOURCES/LICENSE"
+cp "$ROOT/packaging/linux/dev.argus.taskmanager.policy" "$SOURCES/dev.argus.taskmanager.policy"
+
+cat > "$SOURCES/dev.argus.taskmanager.desktop" <<'EOF'
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Argus
+GenericName=Task Manager
+GenericName[zh_CN]=任务管理器
+Comment=Native system monitor and task manager
+Comment[zh_CN]=原生系统监控与任务管理器
+Exec=/usr/bin/argus-taskmanager
+Icon=dev.argus.taskmanager
+Terminal=false
+Categories=System;Monitor;
+StartupNotify=true
+StartupWMClass=dev.argus.taskmanager
+EOF
+
+python3 - "$ROOT/resources/icons/icon.ico" "$SOURCES" <<'PY'
+import os, struct, sys
+ico_path, out_dir = sys.argv[1], sys.argv[2]
+data = open(ico_path, "rb").read()
+_, _, count = struct.unpack_from("<HHH", data, 0)
+wanted = {16, 32, 48, 64, 256}
+found = set()
+for i in range(count):
+    w, h, _, _, _, _, size, off = struct.unpack_from("<BBBBHHII", data, 6 + i * 16)
+    sz = w or 256
+    if sz in wanted:
+        chunk = data[off:off + size]
+        assert chunk.startswith(b"\x89PNG\r\n\x1a\n"), f"ICO entry {sz} is not PNG"
+        with open(os.path.join(out_dir, f"icon-{sz}.png"), "wb") as f:
+            f.write(chunk)
+        found.add(sz)
+missing = wanted - found
+if missing:
+    raise SystemExit(f"Missing ICO PNG sizes: {sorted(missing)}")
+PY
+
+TMPDIR="$TOPDIR/tmp" rpmbuild -bb \
+    --define "_topdir $TOPDIR" \
+    --define "_tmppath $TOPDIR/tmp" \
+    --define "_build_id_links none" \
+    --define "_licensedir /usr/share/licenses" \
+    --buildroot "$TOPDIR/BUILDROOT" \
+    "$SPEC"
+
+RPM_FILE="$(find "$TOPDIR/RPMS" -name '*.rpm' -type f | head -n 1)"
+if [[ -z "$RPM_FILE" ]]; then
+    echo "No RPM file generated" >&2
+    exit 1
+fi
+rm -f "$DIST"/argus-*.rpm "$DIST"/argus-taskmanager-*.rpm
+cp -f "$RPM_FILE" "$DIST/"
+echo "Built RPM: $DIST/$(basename "$RPM_FILE")"

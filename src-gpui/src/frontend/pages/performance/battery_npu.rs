@@ -55,12 +55,76 @@ impl Desktop {
             return Vec::new();
         };
         let util = npu_percent(npu);
-        let stats = vec![self.stat(
+        let is_zh = argus_core::i18n::shown_tag().starts_with("zh");
+        let fmt_mhz = |mhz: u32| -> (String, String) {
+            if mhz >= 1000 {
+                (crate::regional::number!("{:.2}", f64::from(mhz) / 1000.), "GHz".into())
+            } else {
+                (format!("{mhz}"), "MHz".into())
+            }
+        };
+        let mut stats = vec![self.stat(
             label("performance.npu.utilization"),
             util.map(|v| v.to_string()).unwrap_or_else(missing),
             util.map(|_| "%".into()),
             None,
         )];
+        if let Some(freq) = npu.freq_mhz {
+            let (val, unit) = fmt_mhz(freq);
+            stats.push(self.stat(label("performance.cpu.speed"), val, Some(unit), None));
+        }
+        if let Some(mem) = npu.memory_used {
+            let mem_label = if is_zh {
+                "内存占用".to_owned()
+            } else {
+                "Memory".to_owned()
+            };
+            let formatted = theme::bytes(mem as f64, false);
+            let (val, unit) = formatted
+                .split_once(' ')
+                .map(|(v, u)| (v.to_owned(), Some(u.to_owned())))
+                .unwrap_or((formatted, None));
+            stats.push(self.stat(mem_label, val, unit, None));
+        }
+        let plain = |value: String| div().child(value).into_any_element();
+        let mut specs: Vec<(String, AnyElement)> = Vec::new();
+        if let Some(max_mhz) = npu.max_freq_mhz {
+            let (val, unit) = fmt_mhz(max_mhz);
+            specs.push((
+                if is_zh {
+                    "最大频率".to_owned()
+                } else {
+                    "Max speed".to_owned()
+                },
+                plain(format!("{val} {unit}")),
+            ));
+        }
+        if let Some(driver) = npu.driver.as_deref().filter(|d| !d.is_empty()) {
+            specs.push((label("performance.gpu.driverVersion"), plain(driver.to_owned())));
+        }
+        if let Some(state) = npu.power_state.as_deref().filter(|s| !s.is_empty()) {
+            specs.push((label("common.status"), plain(state.to_owned())));
+        }
+        if let Some(slot) = npu.pci_slot.as_deref().filter(|s| !s.is_empty()) {
+            specs.push((
+                if is_zh {
+                    "位置".to_owned()
+                } else {
+                    "Location".to_owned()
+                },
+                plain(slot.to_owned()),
+            ));
+        }
+        if !npu.id.is_empty() {
+            specs.push((
+                if is_zh {
+                    "设备".to_owned()
+                } else {
+                    "Device".to_owned()
+                },
+                plain(npu.id.clone()),
+            ));
+        }
         vec![
             self.perf_head(device.title.clone(), Some(device.model.clone()), None),
             self.chart_view(
@@ -77,7 +141,7 @@ impl Desktop {
                     .min_height(px(MAIN_MIN)),
                 cx,
             ),
-            self.perf_stats(stats, Vec::new(), false, window),
+            self.perf_stats(stats, specs, false, window),
         ]
     }
 

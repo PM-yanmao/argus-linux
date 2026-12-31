@@ -192,6 +192,49 @@ impl Locale {
 
     #[cfg(not(windows))]
     pub fn system() -> Locale {
+        for var in ["LC_ALL", "LC_MESSAGES", "LANG"] {
+            if let Ok(raw) = std::env::var(var)
+                && !raw.is_empty()
+            {
+                let cleaned = raw.split(['.', '@']).next().unwrap_or(&raw);
+                if let Some(locale) = Self::from_tag(cleaned) {
+                    return locale;
+                }
+            }
+        }
+        if let Ok(raw) = std::env::var("LANGUAGE") {
+            for part in raw.split(':') {
+                let cleaned = part.split(['.', '@']).next().unwrap_or(part);
+                if let Some(locale) = Self::from_tag(cleaned) {
+                    return locale;
+                }
+            }
+        }
+        // Desktop launchers (e.g. KDE Plasma .desktop files) may omit LANG;
+        // check KDE's plasma-localerc and /etc/locale.conf as fallbacks.
+        let mut paths = Vec::new();
+        if let Ok(home) = std::env::var("HOME") {
+            paths.push(std::path::PathBuf::from(home).join(".config/plasma-localerc"));
+        }
+        paths.push(std::path::PathBuf::from("/etc/locale.conf"));
+        for path in paths {
+            if let Ok(text) = std::fs::read_to_string(path) {
+                for line in text.lines() {
+                    let trimmed = line.trim();
+                    for key in ["LANG=", "LANGUAGE="] {
+                        if let Some(rest) = trimmed.strip_prefix(key) {
+                            let val = rest.trim().trim_matches('"').trim_matches('\'');
+                            for part in val.split(':') {
+                                let cleaned = part.split(['.', '@']).next().unwrap_or(part);
+                                if let Some(locale) = Self::from_tag(cleaned) {
+                                    return locale;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
         Self::EnUs
     }
 

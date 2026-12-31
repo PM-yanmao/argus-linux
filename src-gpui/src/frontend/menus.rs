@@ -1806,12 +1806,15 @@ impl Desktop {
             )
             .icon("DumpIcon")
             .disabled(!identity_ready || kernel);
+            #[cfg(windows)]
             advanced.push(if argus_core::dump::holds_credentials(&primary.name) {
                 dump.disabled(true)
                     .detail(label("processes.menu.dumpCredentials"))
             } else {
                 dump
             });
+            #[cfg(not(windows))]
+            let _ = dump;
             if let Some(debugger) = self.held.debugger.get() {
                 let mut args = target;
                 args["debugger"] = json!(debugger);
@@ -2066,16 +2069,19 @@ impl Desktop {
                     .disabled(!identity_ready),
             );
         }
-        let efficient = members.iter().all(|member| member.efficiency);
-        items.push(
-            MenuItem::new(
-                label("common.efficiencyMode"),
-                FrontendAction::Dialog("efficiency".into(), with("on", json!(!efficient))),
-            )
-            .icon("LeafIcon")
-            .disabled(!identity_ready)
-            .checked(efficient),
-        );
+        #[cfg(not(target_os = "linux"))]
+        {
+            let efficient = members.iter().all(|member| member.efficiency);
+            items.push(
+                MenuItem::new(
+                    label("common.efficiencyMode"),
+                    FrontendAction::Dialog("efficiency".into(), with("on", json!(!efficient))),
+                )
+                .icon("LeafIcon")
+                .disabled(!identity_ready)
+                .checked(efficient),
+            );
+        }
         let page = |title: &str, kind: &str, levels: &[&str], current: Option<&str>| {
             let choices = levels
                 .iter()
@@ -2089,26 +2095,25 @@ impl Desktop {
                 .collect();
             MenuItem::new(label(title), FrontendAction::CloseOverlay).submenu(choices)
         };
-        let mut tabs = vec![
-            page(
-                "details.section.process",
-                "priority",
-                &PRIORITIES,
-                shared_text(members, model::priority_class),
-            ),
-            page(
-                "processes.column.io.label",
-                "ioPriority",
-                &IO_PRIORITIES,
-                shared_text(members, |m| m.io_priority.map(|p| p.as_str())),
-            ),
-            page(
-                "common.resource.memory",
-                "memoryPriority",
-                &MEMORY_PRIORITIES,
-                shared_text(members, |m| m.memory_priority.map(|p| p.as_str())),
-            ),
-        ];
+        let mut tabs = vec![page(
+            "details.section.process",
+            "priority",
+            &PRIORITIES,
+            shared_text(members, model::priority_class),
+        )];
+        tabs.push(page(
+            "processes.column.io.label",
+            "ioPriority",
+            &IO_PRIORITIES,
+            shared_text(members, |m| m.io_priority.map(|p| p.as_str())),
+        ));
+        #[cfg(not(target_os = "linux"))]
+        tabs.push(page(
+            "common.resource.memory",
+            "memoryPriority",
+            &MEMORY_PRIORITIES,
+            shared_text(members, |m| m.memory_priority.map(|p| p.as_str())),
+        ));
         // The service may still set cores when what a member is kept to can't
         // be read.
         if let Some(layout) = cores {
@@ -2168,6 +2173,7 @@ impl Desktop {
                 .disabled(!service.can_stop || pending),
             MenuItem::separator(),
         ];
+        #[cfg(not(target_os = "linux"))]
         for (start_key, start_type) in [
             ("auto", StartType::Auto),
             ("autoDelayed", StartType::AutoDelayed),
@@ -2195,6 +2201,33 @@ impl Desktop {
                 .checked(current == start_key),
             );
         }
+        #[cfg(target_os = "linux")]
+        for (start_key, start_type) in [
+            ("auto", StartType::Auto),
+            ("disabled", StartType::Disabled),
+        ] {
+            items.push(
+                MenuItem::new(
+                    argus_core::i18n::format(
+                        "services.menu.startType",
+                        &[(
+                            "type",
+                            &label(&format!("services.startType.{start_key}"))
+                                as &dyn std::fmt::Display,
+                        )],
+                    ),
+                    FrontendAction::Invoke(crate::app_command::UiCommand::SetServiceStartType {
+                        name: name.to_owned(),
+                        start_type,
+                        display: (!display.is_empty()).then(|| display.to_owned()),
+                        registry_start_type_allowed: false,
+                    }),
+                )
+                .checked(current == start_key),
+            );
+        }
+        #[cfg(target_os = "linux")]
+        let _ = registry_allowed;
         let pid = service.pid;
         items.extend([
             MenuItem::separator(),
@@ -2217,8 +2250,10 @@ impl Desktop {
                 FrontendAction::Copy(name.into(), "services.copied.name"),
             )
             .icon("CopyIcon"),
+            #[cfg(not(target_os = "linux"))]
             MenuItem::separator(),
             // Asks first. Argus's own service goes with its uninstall.
+            #[cfg(not(target_os = "linux"))]
             MenuItem::new(
                 label("common.delete"),
                 FrontendAction::Dialog(
@@ -2287,11 +2322,13 @@ impl Desktop {
             Some(port) => format!("{address}:{port}"),
             None => address.to_owned(),
         };
+        #[cfg(not(target_os = "linux"))]
         let closable = conn.protocol == "tcp" && !v6 && conn.state == Some("established");
         let remote = conn.remote_address.as_deref();
         vec![
             reveal,
             end,
+            #[cfg(not(target_os = "linux"))]
             MenuItem::new(
                 label("connections.menu.close"),
                 FrontendAction::Invoke(crate::app_command::UiCommand::CloseConnection {

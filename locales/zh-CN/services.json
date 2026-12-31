@@ -27,7 +27,7 @@
     "start": "启动服务",
     "stop": "停止服务",
     "restart": "重新启动服务",
-    "openConsoleTitle": "打开 Windows 服务管理器"
+    "openConsoleTitle": "打开系统服务管理器"
   },
   "menu": {
     "startType": "启动类型：{type}"
@@ -60,7 +60,7 @@
   "noMatch": "没有匹配的服务",
   "clearFilter": "清除筛选",
   "summary": "正在运行 {running} / 共 {total} 个服务",
-  "manageHint": "管理多数服务需要特权服务或管理员权限。",
+  "manageHint": "管理多数系统服务需要管理员（root）权限。",
   "packaged": {
     "title": "通过注册表更改启动类型？",
     "body": "Windows 拒绝了对应用包服务“{name}”启动类型的更改。可将“{type}”写入该服务的注册表项。\n\n如果需要重新启动 Windows 才能生效，服务列表会标注。更新应用后，启动类型可能恢复为原值。",

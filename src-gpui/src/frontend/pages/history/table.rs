@@ -1280,6 +1280,9 @@ impl Desktop {
         }
         // Privilege can change while the prepared rows are still cached.
         // Only an elevated host retries its own ETW quota failures.
+        #[cfg(target_os = "linux")]
+        let notice_kind: Option<NetworkNotice> = None;
+        #[cfg(not(target_os = "linux"))]
         let notice_kind = network_notice(
             prepared.net_missing,
             self.privileged(),

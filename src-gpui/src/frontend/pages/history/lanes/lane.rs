@@ -883,6 +883,9 @@ impl Desktop {
                 label("history.unrecorded.hint"),
             )
         };
+        #[cfg(target_os = "linux")]
+        let button: Option<(String, &str)> = None;
+        #[cfg(not(target_os = "linux"))]
         let button = reading
             .service
             .then(|| (label("history.unrecorded.install"), "privilegedService"));

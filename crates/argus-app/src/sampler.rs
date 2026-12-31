@@ -783,6 +783,130 @@ impl Sampler {
         Self { tx }
     }
 
+    #[cfg(target_os = "linux")]
+    pub fn spawn(
+        make_collector: impl FnOnce() -> argus_core::Collector + Send + 'static,
+        _rules: std::sync::Arc<argus_service::RuleRunner>,
+    ) -> Self {
+        let (tx, rx) = mpsc::channel::<Control>();
+        std::thread::Builder::new()
+            .name("argus-sampler".into())
+            .spawn(move || {
+                argus_core::privilege::lower_current_thread_priority();
+                let mut collector = make_collector();
+                let mut subscriber: Option<Channel<Snapshot>> = None;
+                let mut window: Option<Probe> = None;
+                let mut history_rec: Option<argus_core::history::HistoryRecorder> = None;
+                let mut interval = DEFAULT_INTERVAL;
+                let mut minimized = BACKGROUND_INTERVAL;
+                let mut tray = BACKGROUND_INTERVAL;
+                let mut paused = false;
+                let mut standby = false;
+                let mut next_tick = std::time::Instant::now();
+
+                loop {
+                    let now = std::time::Instant::now();
+                    let wait = next_tick.saturating_duration_since(now);
+                    let received = if standby {
+                        rx.recv().map_err(|_| std::sync::mpsc::RecvTimeoutError::Disconnected)
+                    } else {
+                        rx.recv_timeout(wait)
+                    };
+                    let state = window.as_ref().map_or(WindowState::Shown, |probe| probe());
+                    let forced = match received {
+                        Ok(Control::Shutdown(reply)) => {
+                            let _ = reply.send(());
+                            return;
+                        }
+                        Ok(Control::Subscribe(ch)) => {
+                            subscriber = Some(ch);
+                            true
+                        }
+                        Ok(Control::SetInterval(d)) => {
+                            interval = d.max(Duration::from_millis(250));
+                            next_tick = std::time::Instant::now() + interval;
+                            continue;
+                        }
+                        Ok(Control::SetBackgroundIntervals {
+                            minimized: m,
+                            tray: t,
+                        }) => {
+                            minimized = m.max(Duration::from_millis(500));
+                            tray = t.max(Duration::from_millis(500));
+                            continue;
+                        }
+                        Ok(Control::SetProcessUserNames(enabled)) => {
+                            collector.set_process_user_names(enabled);
+                            continue;
+                        }
+                        Ok(Control::SetExtraCounters { rows, fill }) => {
+                            collector.set_extra_counters(rows);
+                            if !fill {
+                                continue;
+                            }
+                            true
+                        }
+                        Ok(Control::SetPaused(p)) => {
+                            paused = p;
+                            continue;
+                        }
+                        Ok(Control::Standby(sleeping)) => {
+                            standby = sleeping;
+                            if !sleeping {
+                                next_tick = std::time::Instant::now();
+                            }
+                            continue;
+                        }
+                        Ok(Control::SetWindowProbe(probe)) => {
+                            window = Some(probe);
+                            continue;
+                        }
+                        Ok(Control::SetHistoryDir(dir)) => {
+                            history_rec = dir.map(argus_core::history::HistoryRecorder::new);
+                            continue;
+                        }
+                        Ok(Control::SetHistoryOptions(_dir, _opts)) => continue,
+                        Ok(Control::PauseHistory(reply)) => {
+                            history_rec = None;
+                            let _ = reply.send(());
+                            continue;
+                        }
+                        Ok(Control::ResumeWatch { .. }) | Ok(Control::SetKernelSensors(_)) => {
+                            continue;
+                        }
+                        Ok(Control::Watch(_, _, reply)) => {
+                            let _ = reply.send(Ok(None));
+                            continue;
+                        }
+                        Ok(Control::Refresh) => true,
+                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => false,
+                        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
+                    };
+
+                    let period = match state {
+                        _ if paused => Duration::from_secs(5),
+                        WindowState::Shown => interval,
+                        WindowState::Minimized => minimized,
+                        WindowState::Hidden => tray,
+                    };
+                    next_tick = std::time::Instant::now() + period;
+
+                    collector.set_background(state != WindowState::Shown);
+                    let snapshot = collector.sample();
+                    if let Some(rec) = &mut history_rec {
+                        let _ = rec.record(&snapshot);
+                    }
+                    if (!paused || forced)
+                        && let Some(ch) = &subscriber
+                    {
+                        let _ = ch.send(snapshot);
+                    }
+                }
+            })
+            .expect("spawn sampler thread");
+        Self { tx }
+    }
+
     pub fn shutdown(&self) {
         let (tx, rx) = mpsc::channel();
         if self.tx.send(Control::Shutdown(tx)).is_ok() {

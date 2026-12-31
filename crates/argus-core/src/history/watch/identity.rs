@@ -45,8 +45,35 @@ pub(super) struct Instance {
     handle: OwnedHandle,
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub(super) struct Instance;
+
+#[cfg(target_os = "linux")]
+pub(super) struct Instance {
+    pid: u32,
+    expected_birth_ms: i64,
+}
+
+#[cfg(target_os = "linux")]
+fn linux_birth_ms(pid: u32) -> Result<crate::identity::ProcessBirthMs, WatchError> {
+    let stat_text = std::fs::read_to_string(format!("/proc/{pid}/stat")).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::PermissionDenied {
+            WatchError::Access
+        } else {
+            WatchError::Identity
+        }
+    })?;
+    let proc_stat = crate::linux::process::parse_proc_pid_stat(&stat_text)
+        .ok_or(WatchError::Identity)?;
+    let system_stat = std::fs::read_to_string("/proc/stat").map_err(|_| WatchError::Identity)?;
+    let btime = crate::linux::system::parse_proc_stat(&system_stat).btime_secs;
+    let clk_tck = unsafe { libc::sysconf(libc::_SC_CLK_TCK) }.max(1) as u64;
+    Ok(crate::linux::process::birth_ms_from_ticks(
+        btime,
+        proc_stat.starttime_ticks,
+        clk_tck,
+    ))
+}
 
 #[cfg(windows)]
 fn error(error: windows::core::Error) -> WatchError {
@@ -89,7 +116,22 @@ impl Instance {
         Ok(Self { handle })
     }
 
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    pub(super) fn open(pid: u32, created: UnixBirthMs) -> Result<Self, WatchError> {
+        if pid == 0 {
+            return Err(WatchError::Identity);
+        }
+        let birth = linux_birth_ms(pid)?;
+        if birth != crate::identity::ProcessBirthMs::from(created) {
+            return Err(WatchError::Identity);
+        }
+        Ok(Self {
+            pid,
+            expected_birth_ms: created.get(),
+        })
+    }
+
+    #[cfg(not(any(windows, target_os = "linux")))]
     pub(super) fn open(_pid: u32, _created: UnixBirthMs) -> Result<Self, WatchError> {
         Err(WatchError::UnsupportedPlatform)
     }
@@ -115,7 +157,35 @@ impl Instance {
         Ok(identity)
     }
 
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    pub(super) fn program(&self) -> Result<ProgramIdentity, WatchError> {
+        let exe = std::fs::read_link(format!("/proc/{}/exe", self.pid)).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::PermissionDenied {
+                WatchError::Access
+            } else {
+                WatchError::Identity
+            }
+        })?;
+        let native_path = exe.to_string_lossy().into_owned();
+        let birth = linux_birth_ms(self.pid)?;
+        if birth != crate::identity::ProcessBirthMs(self.expected_birth_ms) {
+            return Err(WatchError::Identity);
+        }
+        let display_path = native_path
+            .strip_suffix(" (deleted)")
+            .unwrap_or(&native_path)
+            .to_owned();
+        let identity = ProgramIdentity {
+            native_path,
+            display_path,
+        };
+        if !identity.valid() {
+            return Err(WatchError::Identity);
+        }
+        Ok(identity)
+    }
+
+    #[cfg(not(any(windows, target_os = "linux")))]
     pub(super) fn program(&self) -> Result<ProgramIdentity, WatchError> {
         Err(WatchError::UnsupportedPlatform)
     }
@@ -129,7 +199,12 @@ impl Instance {
         }
     }
 
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    pub(super) fn has_exited(&self) -> Option<bool> {
+        Some(linux_birth_ms(self.pid).ok() != Some(crate::identity::ProcessBirthMs(self.expected_birth_ms)))
+    }
+
+    #[cfg(not(any(windows, target_os = "linux")))]
     pub(super) fn has_exited(&self) -> Option<bool> {
         None
     }
@@ -153,6 +228,21 @@ mod tests {
                 .same_program(&identity("\\Device\\disk\\folder\\same.exe"))
         );
         assert!(UnixBirthMs::try_from(0_i64).is_err());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_instance_identifies_current_process() {
+        let pid = std::process::id();
+        let birth = linux_birth_ms(pid).unwrap();
+        let created = UnixBirthMs::try_from(birth).unwrap();
+        let inst = Instance::open(pid, created).unwrap();
+        let identity = inst.program().unwrap();
+        assert!(identity.valid());
+        assert_eq!(inst.has_exited(), Some(false));
+        assert!(
+            Instance::open(pid, UnixBirthMs::new(created.get() + 1000).unwrap()).is_err()
+        );
     }
 
     #[cfg(windows)]

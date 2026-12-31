@@ -25,7 +25,16 @@ pub fn run_task(
     let owner = app
         .get_window("main")
         .and_then(|w| w.hwnd().ok())
-        .map_or(0, |h| h.0 as usize);
+        .map_or(0, |h| {
+            #[cfg(windows)]
+            {
+                h.0 as usize
+            }
+            #[cfg(not(windows))]
+            {
+                h as usize
+            }
+        });
     crate::tasks::launch_with(owner, options)
 }
 
@@ -36,7 +45,16 @@ pub fn open_user_accounts(app: &Host) -> Result<(), crate::tasks::TaskError> {
     let owner = app
         .get_window("main")
         .and_then(|w| w.hwnd().ok())
-        .map_or(0, |h| h.0 as usize);
+        .map_or(0, |h| {
+            #[cfg(windows)]
+            {
+                h.0 as usize
+            }
+            #[cfg(not(windows))]
+            {
+                h as usize
+            }
+        });
     crate::tasks::launch(
         owner,
         "control.exe /name Microsoft.UserAccounts".into(),
@@ -73,7 +91,7 @@ pub fn manage_task_manager(
             argus_core::diagnostics::action(action.as_str()),
             failure.log()
         );
-        crate::errors::taskmgr_failure(&failure.error)
+        crate::errors::taskmgr_failure(&failure)
     })
 }
 
@@ -123,6 +141,11 @@ pub fn process_details(pid: u32, create_time: Option<i64>, path: Option<String>)
 /// so that a read which brings the system down is not made again by itself at
 /// the next start.
 pub fn disk_details(index: u32) -> argus_core::hardware::disk_details::DiskDetails {
+    #[cfg(target_os = "linux")]
+    {
+        return argus_core::linux::hardware::disk_details(index);
+    }
+    #[cfg(not(target_os = "linux"))]
     crate::disk_reads::read(index, || argus_service::disk_details(index))
 }
 
@@ -319,6 +342,15 @@ pub fn app_info(app: &Host) -> argus_app::commands::AppInfo {
         task_manager: state.task_manager_start,
         portable: !cfg!(debug_assertions) && updater::status(app).portable,
         kernel_sensors_supported: crate::platform::KERNEL_SENSORS_SUPPORTED,
-        board: argus_core::hardware::board_identity(),
+        board: {
+            #[cfg(any(windows, target_os = "linux"))]
+            {
+                argus_core::hardware::board_identity()
+            }
+            #[cfg(not(any(windows, target_os = "linux")))]
+            {
+                argus_core::hardware::BoardIdentity::default()
+            }
+        },
     }
 }

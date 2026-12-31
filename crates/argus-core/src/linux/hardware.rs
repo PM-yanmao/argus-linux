@@ -1,0 +1,3333 @@
+//! Linux hardware telemetry from `/proc`, `/sys`, `hwmon`, `powercap`, `drm`,
+//! `power_supply`, and `getifaddrs`.
+
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::ffi::CStr;
+use std::fs;
+use std::net::{Ipv4Addr, Ipv6Addr};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use crate::collector::HardwareSource;
+use crate::gpu_process::{GpuAdapters, GpuMemoryLayout};
+use crate::hardware::disk_details::{
+    DiskDetails, DiskIdentity, DiskQuery, DiskQueryState, DiskQueryStatus, NvmeHealth,
+    NvmeTemperature, PcieLink, PcieLinkRate,
+};
+use crate::hardware::{
+    BatteryInfo, BatteryStats, CoreTemperature, CpuCoreSensors, CpuFanReading, CpuInfo, CpuMetric,
+    CpuMetricKind, CpuPower, CpuSensorSource, CpuSensors, CpuThread, DiskInfo, DiskStats,
+    GpuDetails, GpuInfo, GpuStats, GpuUtilSource, Hardware, IntegratedGpuSensors, L3Cache,
+    MemoryInfo, MemorySensors, MemorySlot, MemoryTemperature, NicInfo, NicStats, NpuStats,
+    SensorState,
+};
+
+#[derive(Default)]
+struct DiskPrev {
+    read_sectors: u64,
+    write_sectors: u64,
+    io_ms: u64,
+    ios_completed: u64,
+}
+
+#[derive(Default)]
+struct NicPrev {
+    rx_bytes: u64,
+    tx_bytes: u64,
+}
+
+#[derive(Default)]
+struct RaplDomain {
+    path: PathBuf,
+    prev_uj: Option<u64>,
+    max_uj: u64,
+}
+
+struct XeGt {
+    freq_dir: PathBuf,
+    idle_path: Option<PathBuf>,
+    prev_idle_ms: Option<u64>,
+}
+
+struct AccelNpu {
+    id: String,
+    name: String,
+    dev_path: PathBuf,
+    driver: Option<String>,
+    pci_slot: Option<String>,
+    max_freq_mhz: Option<u32>,
+    busy_us_path: Option<PathBuf>,
+    prev_busy_us: Option<u64>,
+    last_sample_at: Option<Instant>,
+}
+
+struct DrmGpu {
+    luid: u64,
+    dev_path: PathBuf,
+    pci_slot: Option<String>,
+    driver: String,
+    vendor_hex: String,
+    info: Arc<GpuInfo>,
+    hwmon_dir: Option<PathBuf>,
+    xe_gts: Vec<XeGt>,
+    last_sample_at: Option<Instant>,
+    is_nvidia: bool,
+}
+
+struct CpuDiscovery {
+    info: Arc<CpuInfo>,
+    /// Maps `(package_id, hw_core_id)` -> `(dense_core_index, first_logical_cpu)`.
+    hw_core_map: HashMap<(u32, u32), (u32, u8)>,
+    /// Maps `hw_core_id` -> `(dense_core_index, first_logical_cpu)` (single-socket fallback).
+    hw_core_fallback: HashMap<u32, (u32, u8)>,
+}
+
+struct CoreTempNode {
+    package_id: u32,
+    hw_core_id: u32,
+    path: PathBuf,
+}
+
+struct MemoryTempNode {
+    address: u8,
+    path: PathBuf,
+}
+
+pub struct LinuxHardwareSource {
+    cpu_info: Arc<CpuInfo>,
+    hw_core_map: HashMap<(u32, u32), (u32, u8)>,
+    hw_core_fallback: HashMap<u32, (u32, u8)>,
+    memory_info: Arc<MemoryInfo>,
+    mem_total: u64,
+    hwmon_cpu_temp: Option<PathBuf>,
+    hwmon_cpu_crit: Option<PathBuf>,
+    hwmon_core_temps: Vec<CoreTempNode>,
+    hwmon_fans: Vec<(String, PathBuf)>,
+    hwmon_mem_temps: Vec<MemoryTempNode>,
+    hwmon_cpu_power_uw: Option<PathBuf>,
+    hwmon_soc_power_uw: Option<PathBuf>,
+    rapl_pkg: Option<RaplDomain>,
+    rapl_cores: Option<RaplDomain>,
+    rapl_uncore: Option<RaplDomain>,
+    rapl_dram: Option<RaplDomain>,
+    rapl_psys: Option<RaplDomain>,
+    rapl_last_at: Option<Instant>,
+    prev_disks: HashMap<String, DiskPrev>,
+    disk_infos: HashMap<String, Arc<DiskInfo>>,
+    disk_hwmons: HashMap<String, (Option<PathBuf>, Option<PathBuf>)>,
+    mounts_at: Option<Instant>,
+    cached_mounts: HashMap<String, Vec<String>>,
+    prev_nics: HashMap<String, NicPrev>,
+    nic_infos: HashMap<String, Arc<NicInfo>>,
+    nic_addrs_at: Option<Instant>,
+    cached_nic_addrs: HashMap<String, (Vec<String>, Vec<String>)>,
+    wifi_speeds_at: Option<Instant>,
+    cached_wifi_speeds: HashMap<String, (u64, u64)>,
+    pci_net_names: HashMap<String, String>,
+    gpu_cards: Vec<DrmGpu>,
+    npu_devices: Vec<AccelNpu>,
+    fdinfo_at: Option<Instant>,
+    cached_fdinfo: HashMap<String, (u64, u64)>,
+    last_io_at: Option<Instant>,
+}
+
+impl LinuxHardwareSource {
+    pub fn new() -> Self {
+        let cpu = read_cpu_info();
+        let mem_total = fs::read_to_string("/proc/meminfo")
+            .ok()
+            .map(|t| super::system::parse_proc_meminfo(&t).mem_total)
+            .unwrap_or(0);
+        let (
+            hwmon_cpu_temp,
+            hwmon_cpu_crit,
+            hwmon_core_temps,
+            hwmon_fans,
+            hwmon_mem_temps,
+            hwmon_cpu_power_uw,
+            hwmon_soc_power_uw,
+        ) = discover_hwmon();
+        let memory_info = Arc::new(read_memory_info(mem_total, !hwmon_mem_temps.is_empty()));
+        let (rapl_pkg, rapl_cores, rapl_uncore, rapl_dram, rapl_psys) = discover_rapl();
+        let gpu_cards = discover_drm_gpus(mem_total);
+        let npu_devices = discover_accel_npus();
+        Self {
+            cpu_info: cpu.info,
+            hw_core_map: cpu.hw_core_map,
+            hw_core_fallback: cpu.hw_core_fallback,
+            memory_info,
+            mem_total,
+            hwmon_cpu_temp,
+            hwmon_cpu_crit,
+            hwmon_core_temps,
+            hwmon_fans,
+            hwmon_mem_temps,
+            hwmon_cpu_power_uw,
+            hwmon_soc_power_uw,
+            rapl_pkg,
+            rapl_cores,
+            rapl_uncore,
+            rapl_dram,
+            rapl_psys,
+            rapl_last_at: None,
+            prev_disks: HashMap::new(),
+            disk_infos: HashMap::new(),
+            disk_hwmons: HashMap::new(),
+            mounts_at: None,
+            cached_mounts: HashMap::new(),
+            prev_nics: HashMap::new(),
+            nic_infos: HashMap::new(),
+            nic_addrs_at: None,
+            cached_nic_addrs: HashMap::new(),
+            wifi_speeds_at: None,
+            cached_wifi_speeds: HashMap::new(),
+            pci_net_names: HashMap::new(),
+            gpu_cards,
+            npu_devices,
+            fdinfo_at: None,
+            cached_fdinfo: HashMap::new(),
+            last_io_at: None,
+        }
+    }
+}
+
+impl Default for LinuxHardwareSource {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Parses systemd-udevd DMI memory properties (`MEMORY_ARRAY_NUM_DEVICES` / `MEMORY_DEVICE_<N>_*`).
+pub fn parse_udev_dmi_memory(text: &str, info: &mut MemoryInfo) {
+    let mut num_devices = 0usize;
+    let mut devs: HashMap<usize, HashMap<String, String>> = HashMap::new();
+    for line in text.lines() {
+        let line = line.strip_prefix("E:").unwrap_or(line).trim();
+        let Some((k, v)) = line.split_once('=') else {
+            continue;
+        };
+        let v = v.trim();
+        if k == "MEMORY_ARRAY_NUM_DEVICES" {
+            if let Ok(n) = v.parse::<usize>() {
+                num_devices = num_devices.max(n);
+            }
+        } else if let Some(rest) = k.strip_prefix("MEMORY_DEVICE_")
+            && let Some((idx_s, field)) = rest.split_once('_')
+            && let Ok(idx) = idx_s.parse::<usize>()
+        {
+            num_devices = num_devices.max(idx + 1);
+            devs.entry(idx)
+                .or_default()
+                .insert(field.to_owned(), v.to_owned());
+        }
+    }
+    if num_devices == 0 || devs.is_empty() {
+        return;
+    }
+
+    let mut installed = 0u64;
+    let mut min_configured: Option<u32> = None;
+    let mut min_speed: Option<u32> = None;
+    let mut slots = Vec::with_capacity(num_devices);
+
+    for idx in 0..num_devices {
+        let Some(props) = devs.get(&idx) else {
+            slots.push(MemorySlot::default());
+            continue;
+        };
+        let size = props
+            .get("SIZE")
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or(0);
+        let populated = size > 0;
+        let locator = props
+            .get("LOCATOR")
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("unknown"))
+            .map(str::to_owned);
+        let mut slot = MemorySlot {
+            locator,
+            populated,
+            ..Default::default()
+        };
+        if populated {
+            info.slots_used += 1;
+            installed = installed.saturating_add(size);
+            slot.capacity = Some(size);
+            slot.speed = props
+                .get("SPEED_MTS")
+                .and_then(|s| s.parse::<u32>().ok())
+                .filter(|&v| v > 0);
+            slot.configured_speed = props
+                .get("CONFIGURED_MEMORY_SPEED_MTS")
+                .or_else(|| props.get("CONFIGURED_SPEED_MTS"))
+                .and_then(|s| s.parse::<u32>().ok())
+                .filter(|&v| v > 0);
+            slot.data_width = props
+                .get("DATA_WIDTH")
+                .and_then(|s| s.parse::<u16>().ok())
+                .filter(|&v| v > 0);
+            slot.total_width = props
+                .get("TOTAL_WIDTH")
+                .and_then(|s| s.parse::<u16>().ok())
+                .filter(|&v| v > 0);
+            slot.ranks = props
+                .get("RANK")
+                .and_then(|s| s.parse::<u8>().ok())
+                .filter(|&v| v > 0);
+            slot.configured_mv = props.get("CONFIGURED_VOLTAGE").and_then(|s| {
+                if let Ok(v) = s.parse::<f64>() {
+                    if v > 0.0 && v < 10.0 {
+                        Some((v * 1000.0).round() as u16)
+                    } else if v >= 100.0 && v < 10_000.0 {
+                        Some(v.round() as u16)
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            });
+            if let Some(cs) = slot.configured_speed {
+                min_configured = Some(min_configured.map_or(cs, |cur| cur.min(cs)));
+            }
+            if let Some(sp) = slot.speed {
+                min_speed = Some(min_speed.map_or(sp, |cur| cur.min(sp)));
+            }
+            if info.kind.is_none()
+                && let Some(kind) = props
+                    .get("TYPE")
+                    .map(|s| s.trim())
+                    .filter(|s| {
+                        !s.is_empty()
+                            && !s.eq_ignore_ascii_case("unknown")
+                            && !s.eq_ignore_ascii_case("other")
+                    })
+            {
+                info.kind = Some(kind.to_owned());
+            }
+            if info.form_factor.is_none()
+                && let Some(ff) = props.get("FORM_FACTOR").map(|s| s.trim()).filter(|s| !s.is_empty())
+            {
+                let norm = if ff.eq_ignore_ascii_case("Row of Chips")
+                    || ff.eq_ignore_ascii_case("Chip")
+                    || ff.eq_ignore_ascii_case("Die")
+                {
+                    "onboard".to_owned()
+                } else {
+                    ff.to_owned()
+                };
+                info.form_factor = Some(norm);
+            }
+        }
+        slots.push(slot);
+    }
+
+    info.slots_total = num_devices as u32;
+    info.slots = slots;
+    if installed > 0 {
+        info.installed = installed;
+    }
+    if info.speed.is_none() {
+        info.speed = min_configured.or(min_speed);
+    }
+}
+
+/// Decodes JEDEC SPD5118 header bytes `[0..4]` into `(dram_kind, module_form_factor)`.
+pub fn parse_spd5118_header(bytes: &[u8]) -> (Option<&'static str>, Option<&'static str>) {
+    if bytes.len() < 4 {
+        return (None, None);
+    }
+    let kind = match bytes[2] {
+        0x12 => Some("DDR5"),
+        0x13 => Some("LPDDR5"),
+        0x15 => Some("LPDDR5X"),
+        _ => None,
+    };
+    let form = match bytes[3] & 0x0f {
+        0x02 => Some("UDIMM"),
+        0x03 => Some("SODIMM"),
+        0x07 => Some("CAMM2"),
+        0x08 => Some("LPCAMM2"),
+        0x0b => Some("onboard"),
+        0x0c => Some("CUDIMM"),
+        0x0d => Some("CSODIMM"),
+        _ => None,
+    };
+    (kind, form)
+}
+
+fn read_spd5118_eeproms() -> (Option<String>, Option<String>, u32) {
+    use std::io::Read;
+    let Ok(entries) = fs::read_dir("/sys/bus/i2c/devices") else {
+        return (None, None, 0);
+    };
+    let mut paths: Vec<PathBuf> = entries
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if name.contains("-005") {
+                let p = e.path().join("eeprom");
+                p.exists().then_some(p)
+            } else {
+                None
+            }
+        })
+        .collect();
+    paths.sort();
+
+    let mut kind = None;
+    let mut form = None;
+    let mut count = 0u32;
+    for path in paths {
+        let Ok(mut file) = fs::File::open(&path) else {
+            continue;
+        };
+        let mut buf = [0u8; 64];
+        let Ok(n) = file.read(&mut buf) else {
+            continue;
+        };
+        if n < 4 {
+            continue;
+        }
+        count += 1;
+        let (k, f) = parse_spd5118_header(&buf[..n]);
+        if kind.is_none()
+            && let Some(k) = k
+        {
+            kind = Some(k.to_owned());
+        }
+        if form.is_none()
+            && let Some(f) = f
+        {
+            form = Some(f.to_owned());
+        }
+    }
+    (kind, form, count)
+}
+
+fn read_memory_info(mem_total: u64, has_spd5118: bool) -> MemoryInfo {
+    let mut info = MemoryInfo::default();
+    if let Ok(bytes) = fs::read("/sys/firmware/dmi/tables/DMI") {
+        crate::hardware::parse_smbios_raw_dmi(&bytes, &mut info);
+    }
+    if info.slots_total == 0
+        && let Ok(text) = fs::read_to_string("/run/udev/data/+dmi:id")
+    {
+        parse_udev_dmi_memory(&text, &mut info);
+    }
+    if info.slots_total == 0
+        && let Ok(out) = Command::new("udevadm")
+            .args(["info", "-q", "property", "-p", "/devices/virtual/dmi/id"])
+            .output()
+        && out.status.success()
+    {
+        parse_udev_dmi_memory(&String::from_utf8_lossy(&out.stdout), &mut info);
+    }
+    let (spd_kind, spd_form, spd_count) = read_spd5118_eeproms();
+    if let Some(sk) = spd_kind
+        && (info.kind.is_none() || sk == "LPDDR5X")
+    {
+        info.kind = Some(sk);
+    }
+    if let Some(sf) = spd_form
+        && info
+            .form_factor
+            .as_deref()
+            .is_none_or(|f| matches!(f, "CAMM" | "Unknown" | "Other" | "onboard"))
+    {
+        info.form_factor = Some(sf);
+    }
+    if info.form_factor.as_deref() == Some("CAMM")
+        && info.kind.as_deref().is_some_and(|k| k.starts_with("LPDDR"))
+    {
+        info.form_factor = Some("LPCAMM2".to_owned());
+    }
+    if info.slots_total == 0 && spd_count > 0 {
+        info.slots_used = spd_count;
+        info.slots_total = spd_count;
+    }
+    if info.installed == 0 {
+        info.installed = mem_total;
+    }
+    if info.kind.is_none() && has_spd5118 {
+        info.kind = Some("DDR5".to_owned());
+    }
+    info
+}
+
+fn read_trimmed(path: &Path) -> Option<String> {
+    let s = fs::read_to_string(path).ok()?;
+    let trimmed = s.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_owned())
+    }
+}
+
+fn read_u64(path: &Path) -> Option<u64> {
+    read_trimmed(path)?.parse().ok()
+}
+
+fn kernel_release_short() -> String {
+    let raw = read_trimmed(Path::new("/proc/sys/kernel/osrelease")).unwrap_or_default();
+    raw.split('-').next().unwrap_or(&raw).to_owned()
+}
+
+/// Parses Linux cpulist syntax like `"0-3,8,12-15"`.
+pub fn parse_cpu_list(text: &str) -> Vec<u32> {
+    let mut out = Vec::new();
+    for part in text.trim().split(',') {
+        let part = part.trim();
+        if part.is_empty() {
+            continue;
+        }
+        if let Some((a, b)) = part.split_once('-') {
+            if let (Ok(start), Ok(end)) = (a.trim().parse::<u32>(), b.trim().parse::<u32>())
+                && start <= end
+                && end.saturating_sub(start) <= 4096
+            {
+                out.extend(start..=end);
+            }
+        } else if let Ok(v) = part.parse::<u32>() {
+            out.push(v);
+        }
+    }
+    out
+}
+
+/// Parses sysfs cache size strings like `"48K"`, `"3072K"`, `"18M"`.
+pub fn parse_cache_size(text: &str) -> Option<u64> {
+    let s = text.trim();
+    if s.is_empty() {
+        return None;
+    }
+    let last = s.as_bytes().last().copied()?;
+    let (num, mult) = match last {
+        b'K' | b'k' => (&s[..s.len() - 1], 1024u64),
+        b'M' | b'm' => (&s[..s.len() - 1], 1024u64 * 1024),
+        b'G' | b'g' => (&s[..s.len() - 1], 1024u64 * 1024 * 1024),
+        b'0'..=b'9' => (s, 1u64),
+        _ => return None,
+    };
+    num.trim().parse::<u64>().ok().map(|v| v.saturating_mul(mult))
+}
+
+fn parse_microcode(raw: &str) -> Option<u32> {
+    let trimmed = raw.trim();
+    if let Some(hex) = trimmed.strip_prefix("0x").or_else(|| trimmed.strip_prefix("0X")) {
+        u32::from_str_radix(hex, 16).ok()
+    } else {
+        trimmed.parse::<u32>().ok()
+    }
+}
+
+fn collect_instructions(flags: &HashSet<&str>) -> (Vec<&'static str>, bool) {
+    let mapping: &[(&str, &'static str)] = &[
+        ("sse", "SSE"),
+        ("sse2", "SSE2"),
+        ("pni", "SSE3"),
+        ("ssse3", "SSSE3"),
+        ("sse4_1", "SSE4.1"),
+        ("sse4_2", "SSE4.2"),
+        ("sse4a", "SSE4a"),
+        ("avx", "AVX"),
+        ("fma", "FMA"),
+        ("aes", "AES"),
+        ("f16c", "F16C"),
+        ("popcnt", "POPCNT"),
+        ("pclmulqdq", "PCLMULQDQ"),
+        ("avx2", "AVX2"),
+        ("bmi1", "BMI1"),
+        ("bmi2", "BMI2"),
+        ("adx", "ADX"),
+        ("sha_ni", "SHA"),
+        ("abm", "LZCNT"),
+        ("avx512f", "AVX-512F"),
+        ("avx512dq", "AVX-512DQ"),
+        ("avx512cd", "AVX-512CD"),
+        ("avx512bw", "AVX-512BW"),
+        ("avx512vl", "AVX-512VL"),
+        ("avx512_vnni", "AVX-512VNNI"),
+        ("vaes", "VAES"),
+        ("vpclmulqdq", "VPCLMULQDQ"),
+        ("avx512_fp16", "AVX-512FP16"),
+        ("avx512_bf16", "AVX-512BF16"),
+        ("avx_vnni", "AVX-VNNI"),
+        ("amx_tile", "AMX-TILE"),
+        ("amx_bf16", "AMX-BF16"),
+        ("amx_int8", "AMX-INT8"),
+        ("neon", "NEON"),
+        ("asimd", "NEON"),
+        ("crc32", "CRC32"),
+        ("atomics", "LSE"),
+        ("asimddp", "DotProd"),
+        ("jscvt", "JSCVT"),
+        ("lrcpc", "LRCPC"),
+        ("sve", "SVE"),
+        ("sve2", "SVE2"),
+        ("uscat", "LSE2"),
+        ("sha3", "SHA3"),
+        ("sha512", "SHA512"),
+        ("fphp", "FP16"),
+        ("bf16", "BF16"),
+        ("i8mm", "I8MM"),
+    ];
+    let mut out = Vec::new();
+    for &(flag, name) in mapping {
+        if flags.contains(flag) && !out.contains(&name) {
+            out.push(name);
+        }
+    }
+    let virt = flags.contains("vmx") || flags.contains("svm");
+    (out, virt)
+}
+
+fn read_cpu_info() -> CpuDiscovery {
+    let mut info = CpuInfo::default();
+    let mut sockets = HashSet::new();
+    let mut physical_cores = HashSet::new();
+    let mut logical = 0u32;
+    let mut first_flags = String::new();
+
+    if let Ok(text) = fs::read_to_string("/proc/cpuinfo") {
+        let mut cur_phys = 0u32;
+        for line in text.lines() {
+            let Some((k, v)) = line.split_once(':') else {
+                continue;
+            };
+            let k = k.trim();
+            let v = v.trim();
+            match k {
+                "processor" => logical = logical.saturating_add(1),
+                "model name" if info.name.is_empty() => info.name = v.to_owned(),
+                "vendor_id" if info.vendor.is_empty() => info.vendor = v.to_owned(),
+                "cpu family" if info.family == 0 => info.family = v.parse().unwrap_or(0),
+                "model" if info.model == 0 => info.model = v.parse().unwrap_or(0),
+                "stepping" if info.stepping == 0 => info.stepping = v.parse().unwrap_or(0),
+                "microcode" if info.microcode.is_none() => info.microcode = parse_microcode(v),
+                "flags" | "Features" if first_flags.is_empty() => first_flags = v.to_owned(),
+                "physical id" => {
+                    cur_phys = v.parse().unwrap_or(0);
+                    sockets.insert(cur_phys);
+                }
+                "core id" => {
+                    let cur_core: u32 = v.parse().unwrap_or(0);
+                    physical_cores.insert((cur_phys, cur_core));
+                }
+                "cpu MHz" if info.base_mhz == 0 => {
+                    if let Ok(mhz) = v.parse::<f64>() {
+                        info.base_mhz = mhz.round() as u32;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    if !first_flags.is_empty() {
+        let flag_set: HashSet<&str> = first_flags.split_whitespace().collect();
+        let (instructions, virt) = collect_instructions(&flag_set);
+        info.instructions = instructions;
+        info.virtualization = virt;
+    }
+
+    if let Some(khz) = read_u64(Path::new(
+        "/sys/devices/system/cpu/cpu0/cpufreq/base_frequency",
+    )) {
+        info.base_mhz = (khz / 1000) as u32;
+        info.base_source = Some("windows");
+    } else if let Some(khz) = read_u64(Path::new(
+        "/sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq",
+    )) && info.base_mhz == 0
+    {
+        info.base_mhz = (khz / 1000) as u32;
+        info.base_source = Some("windows");
+    }
+
+    info.logical = logical.max(1);
+    info.sockets = (sockets.len() as u32).max(1);
+
+    // Hybrid P/E sets from kernel PMU topology.
+    let p_cpus: HashSet<u32> = read_trimmed(Path::new("/sys/devices/cpu_core/cpus"))
+        .map(|s| parse_cpu_list(&s).into_iter().collect())
+        .unwrap_or_default();
+    let e_cpus: HashSet<u32> = read_trimmed(Path::new("/sys/devices/cpu_atom/cpus"))
+        .map(|s| parse_cpu_list(&s).into_iter().collect())
+        .unwrap_or_default();
+    let is_hybrid = !p_cpus.is_empty() && !e_cpus.is_empty();
+    info.hybrid = is_hybrid;
+
+    // Topology + deduplicated caches.
+    let mut hw_core_map: HashMap<(u32, u32), (u32, u8)> = HashMap::new();
+    let mut hw_core_fallback: HashMap<u32, (u32, u8)> = HashMap::new();
+    let mut core_sockets: Vec<u16> = Vec::new();
+    let mut seen_caches: HashSet<(u32, String, String)> = HashSet::new();
+    let mut l3_list_to_idx: HashMap<String, u16> = HashMap::new();
+    let mut l3_caches: Vec<L3Cache> = Vec::new();
+    let mut threads: Vec<CpuThread> = Vec::with_capacity(info.logical as usize);
+    let mut core_has_l3: HashMap<u32, bool> = HashMap::new();
+    let mut core_is_atom: HashMap<u32, bool> = HashMap::new();
+    let mut core_is_p: HashMap<u32, bool> = HashMap::new();
+
+    for cpu in 0..info.logical {
+        let base = PathBuf::from(format!("/sys/devices/system/cpu/cpu{cpu}"));
+        let pkg = read_u64(&base.join("topology/physical_package_id")).unwrap_or(0) as u32;
+        let hw_core = read_u64(&base.join("topology/core_id")).unwrap_or(cpu as u64) as u32;
+        let (dense_core, _) = *hw_core_map.entry((pkg, hw_core)).or_insert_with(|| {
+            let idx = core_sockets.len() as u32;
+            core_sockets.push(pkg as u16);
+            (idx, cpu.min(u8::MAX as u32) as u8)
+        });
+        hw_core_fallback
+            .entry(hw_core)
+            .or_insert((dense_core, cpu.min(u8::MAX as u32) as u8));
+
+        let mut thread_l3: Option<u16> = None;
+        if let Ok(entries) = fs::read_dir(base.join("cache")) {
+            let mut dirs: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+            dirs.sort();
+            for cdir in dirs {
+                let Some(level) = read_u64(&cdir.join("level")).map(|v| v as u32) else {
+                    continue;
+                };
+                let ctype = read_trimmed(&cdir.join("type")).unwrap_or_default();
+                let shared = read_trimmed(&cdir.join("shared_cpu_list")).unwrap_or_else(|| cpu.to_string());
+                let Some(bytes) = read_trimmed(&cdir.join("size")).and_then(|s| parse_cache_size(&s))
+                else {
+                    continue;
+                };
+                let key = (level, ctype.clone(), shared.clone());
+                if seen_caches.insert(key) {
+                    match level {
+                        1 => info.l1 = info.l1.saturating_add(bytes),
+                        2 => info.l2 = info.l2.saturating_add(bytes),
+                        3 => {
+                            info.l3 = info.l3.saturating_add(bytes);
+                            let idx = l3_caches.len() as u16;
+                            l3_caches.push(L3Cache { bytes, ccd: false });
+                            l3_list_to_idx.insert(shared.clone(), idx);
+                        }
+                        _ => {}
+                    }
+                }
+                if level == 3 {
+                    thread_l3 = l3_list_to_idx.get(&shared).copied();
+                }
+            }
+        }
+
+        if thread_l3.is_some() {
+            core_has_l3.insert(dense_core, true);
+        }
+        if is_hybrid {
+            if e_cpus.contains(&cpu) {
+                core_is_atom.insert(dense_core, true);
+            } else if p_cpus.contains(&cpu) {
+                core_is_p.insert(dense_core, true);
+            }
+        }
+
+        threads.push(CpuThread {
+            group: 0,
+            processor: cpu.min(u8::MAX as u32) as u8,
+            core: dense_core,
+            efficient: false,
+            low_power: false,
+            l3: thread_l3,
+        });
+    }
+
+    let core_count = core_sockets.len() as u32;
+    info.cores = if core_count > 0 {
+        core_count
+    } else if !physical_cores.is_empty() {
+        physical_cores.len() as u32
+    } else {
+        info.logical
+    };
+    if info.sockets > 1 {
+        info.core_sockets = core_sockets;
+    }
+
+    if is_hybrid {
+        let p_shares_l3 = core_is_p
+            .keys()
+            .any(|c| core_has_l3.get(c).copied().unwrap_or(false));
+        let intel = info.vendor == "GenuineIntel";
+        let mut p_count = 0u32;
+        let mut e_count = 0u32;
+        let mut lp_count = 0u32;
+        let mut core_eff: HashMap<u32, (bool, bool)> = HashMap::new();
+        for c in 0..info.cores {
+            if core_is_atom.get(&c).copied().unwrap_or(false) {
+                let has_l3 = core_has_l3.get(&c).copied().unwrap_or(false);
+                if intel && p_shares_l3 && !has_l3 {
+                    lp_count += 1;
+                    core_eff.insert(c, (true, true));
+                } else {
+                    e_count += 1;
+                    core_eff.insert(c, (true, false));
+                }
+            } else {
+                p_count += 1;
+                core_eff.insert(c, (false, false));
+            }
+        }
+        for t in &mut threads {
+            if let Some(&(eff, lp)) = core_eff.get(&t.core) {
+                t.efficient = eff;
+                t.low_power = lp;
+            }
+        }
+        info.performance_cores = p_count;
+        info.efficiency_cores = e_count;
+        info.low_power_cores = lp_count;
+    }
+
+    info.l3_caches = l3_caches;
+    info.threads = threads;
+    CpuDiscovery {
+        info: Arc::new(info),
+        hw_core_map,
+        hw_core_fallback,
+    }
+}
+
+fn read_core_mhz(logical: u32) -> (Option<u32>, Vec<u32>) {
+    let mut cores = Vec::with_capacity(logical as usize);
+    let mut sum = 0u64;
+    let mut count = 0u64;
+    for cpu in 0..logical {
+        let p1 = format!("/sys/devices/system/cpu/cpu{cpu}/cpufreq/scaling_cur_freq");
+        let p2 = format!("/sys/devices/system/cpu/cpu{cpu}/cpufreq/cpuinfo_cur_freq");
+        let mhz = read_u64(Path::new(&p1))
+            .or_else(|| read_u64(Path::new(&p2)))
+            .map(|khz| (khz / 1000) as u32)
+            .unwrap_or(0);
+        if mhz > 0 {
+            sum += mhz as u64;
+            count += 1;
+        }
+        cores.push(mhz);
+    }
+    if count == 0
+        && let Ok(text) = fs::read_to_string("/proc/cpuinfo")
+    {
+        let mut idx = 0usize;
+        for line in text.lines() {
+            if let Some((k, v)) = line.split_once(':')
+                && k.trim() == "cpu MHz"
+                && let Ok(mhz) = v.trim().parse::<f64>()
+                && mhz > 0.0
+            {
+                let m = mhz.round() as u32;
+                if idx < cores.len() {
+                    cores[idx] = m;
+                }
+                sum += m as u64;
+                count += 1;
+                idx += 1;
+            }
+        }
+    }
+    let avg = (count > 0).then(|| (sum / count) as u32);
+    (avg, cores)
+}
+
+pub fn parse_hwmon_temp_millic(text: &str) -> Option<f32> {
+    let mc: i64 = text.trim().parse().ok()?;
+    let c = mc as f32 / 1000.0;
+    (c.is_finite() && (-20.0..=150.0).contains(&c)).then_some(c)
+}
+
+fn parse_i2c_address(dir: &Path) -> Option<u8> {
+    let target = fs::read_link(dir.join("device")).ok()?;
+    let base = target.file_name()?.to_str()?;
+    let (_, hex) = base.rsplit_once('-')?;
+    u8::from_str_radix(hex, 16).ok()
+}
+
+fn discover_hwmon() -> (
+    Option<PathBuf>,
+    Option<PathBuf>,
+    Vec<CoreTempNode>,
+    Vec<(String, PathBuf)>,
+    Vec<MemoryTempNode>,
+    Option<PathBuf>,
+    Option<PathBuf>,
+) {
+    let mut cpu_temp: Option<(u8, PathBuf, Option<PathBuf>)> = None;
+    let mut core_temps = Vec::new();
+    let mut fans = Vec::new();
+    let mut mem_temps = Vec::new();
+    let mut cpu_power_uw: Option<PathBuf> = None;
+    let mut soc_power_uw: Option<PathBuf> = None;
+
+    let Ok(entries) = fs::read_dir("/sys/class/hwmon") else {
+        return (None, None, core_temps, fans, mem_temps, cpu_power_uw, soc_power_uw);
+    };
+    let mut dirs: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+    dirs.sort();
+
+    for dir in dirs {
+        let name = read_trimmed(&dir.join("name")).unwrap_or_default();
+        let priority = match name.as_str() {
+            "coretemp" | "k10temp" | "zenpower" | "zenpower3" | "zenpower5"
+            | "amd_energy" | "zenergy" | "family17h_power" | "cpu_thermal" => 3,
+            "acpitz" | "thinkpad" | "asus" => 1,
+            _ => 0,
+        };
+        let Ok(files) = fs::read_dir(&dir) else {
+            continue;
+        };
+        let mut fpaths: Vec<PathBuf> = files.flatten().map(|e| e.path()).collect();
+        fpaths.sort();
+
+        for fpath in fpaths {
+            let fname = fpath
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            if (name.starts_with("zenpower")
+                || name == "family17h_power"
+                || name == "amd_energy"
+                || name == "zenergy")
+                && fname.starts_with("power")
+                && (fname.ends_with("_input") || fname.ends_with("_average"))
+            {
+                let prefix = fname
+                    .trim_end_matches("_input")
+                    .trim_end_matches("_average");
+                let label = read_trimmed(&dir.join(format!("{prefix}_label")))
+                    .unwrap_or_default()
+                    .to_ascii_lowercase();
+                if label.contains("soc") {
+                    if soc_power_uw.is_none() {
+                        soc_power_uw = Some(fpath.clone());
+                    }
+                } else if (label.contains("core")
+                    || label.contains("pkg")
+                    || label.contains("package")
+                    || label.contains("svi2_p_core")
+                    || fname.starts_with("power1_"))
+                    && cpu_power_uw.is_none()
+                {
+                    cpu_power_uw = Some(fpath.clone());
+                }
+                continue;
+            }
+            if fname.starts_with("fan") && fname.ends_with("_input") {
+                let prefix = fname.trim_end_matches("_input");
+                let label = read_trimmed(&dir.join(format!("{prefix}_label")))
+                    .unwrap_or_else(|| format!("{name} {prefix}"));
+                fans.push((label, fpath));
+                continue;
+            }
+            if !(fname.starts_with("temp") && fname.ends_with("_input")) {
+                continue;
+            }
+            let prefix = fname.trim_end_matches("_input");
+            let label = read_trimmed(&dir.join(format!("{prefix}_label"))).unwrap_or_default();
+            let lower = label.to_ascii_lowercase();
+
+            if matches!(name.as_str(), "spd5118" | "jc42") {
+                let address = parse_i2c_address(&dir).unwrap_or(mem_temps.len() as u8);
+                mem_temps.push(MemoryTempNode {
+                    address,
+                    path: fpath,
+                });
+                continue;
+            }
+
+            if priority > 0 {
+                let bonus = if lower.contains("package")
+                    || lower.contains("tctl")
+                    || lower.contains("tdie")
+                {
+                    2
+                } else if lower.contains("cpu") {
+                    1
+                } else {
+                    0
+                };
+                let score = priority * 10 + bonus;
+                let crit = dir.join(format!("{prefix}_crit"));
+                let crit_opt = crit.is_file().then_some(crit);
+                if cpu_temp.as_ref().is_none_or(|(best, _, _)| score > *best) {
+                    cpu_temp = Some((score, fpath.clone(), crit_opt));
+                }
+
+                if name == "coretemp"
+                    && let Some(core_str) = label.strip_prefix("Core ")
+                    && let Ok(hw_core_id) = core_str.trim().parse::<u32>()
+                {
+                    // Match Package id from directory name/device or default to 0.
+                    let package_id = dir
+                        .file_name()
+                        .and_then(|_| read_trimmed(&dir.join("temp1_label")))
+                        .and_then(|l| l.strip_prefix("Package id ").and_then(|s| s.parse().ok()))
+                        .unwrap_or(0);
+                    core_temps.push(CoreTempNode {
+                        package_id,
+                        hw_core_id,
+                        path: fpath,
+                    });
+                } else if (name == "k10temp" || name.starts_with("zenpower"))
+                    && let Some(ccd_str) = label.strip_prefix("Tccd")
+                    && let Ok(ccd_idx) = ccd_str.trim().parse::<u32>()
+                    && ccd_idx >= 1
+                {
+                    core_temps.push(CoreTempNode {
+                        package_id: 0,
+                        hw_core_id: ccd_idx - 1,
+                        path: fpath,
+                    });
+                }
+            }
+        }
+    }
+
+    let (pkg_path, crit_path) = match cpu_temp {
+        Some((_, p, c)) => (Some(p), c),
+        None => (None, None),
+    };
+    (pkg_path, crit_path, core_temps, fans, mem_temps, cpu_power_uw, soc_power_uw)
+}
+
+fn discover_rapl() -> (
+    Option<RaplDomain>,
+    Option<RaplDomain>,
+    Option<RaplDomain>,
+    Option<RaplDomain>,
+    Option<RaplDomain>,
+) {
+    let base = Path::new("/sys/class/powercap");
+    let Ok(entries) = fs::read_dir(base) else {
+        return (None, None, None, None, None);
+    };
+    let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+    // Prefer `intel-rapl:` over `intel-rapl-mmio:` so counters stay consistent.
+    paths.sort();
+
+    let mut pkg = None;
+    let mut cores = None;
+    let mut uncore = None;
+    let mut dram = None;
+    let mut psys = None;
+
+    for dir in paths {
+        let energy = dir.join("energy_uj");
+        if !energy.exists() || fs::read_to_string(&energy).is_err() {
+            continue;
+        }
+        let max_uj = read_u64(&dir.join("max_energy_range_uj")).unwrap_or(0);
+        let name = read_trimmed(&dir.join("name")).unwrap_or_default();
+        let domain = RaplDomain {
+            path: energy,
+            prev_uj: None,
+            max_uj,
+        };
+        if name.starts_with("package-") && pkg.is_none() {
+            pkg = Some(domain);
+        } else if name == "core" && cores.is_none() {
+            cores = Some(domain);
+        } else if (name == "uncore" || name == "graphics") && uncore.is_none() {
+            uncore = Some(domain);
+        } else if name == "dram" && dram.is_none() {
+            dram = Some(domain);
+        } else if name == "psys" && psys.is_none() {
+            psys = Some(domain);
+        }
+    }
+    (pkg, cores, uncore, dram, psys)
+}
+
+fn sample_rapl(domain: &mut RaplDomain, dt_secs: Option<f64>) -> Option<f32> {
+    let cur = read_u64(&domain.path)?;
+    let prev = domain.prev_uj.replace(cur)?;
+    let dt = dt_secs?;
+    if dt <= 0.05 {
+        return None;
+    }
+    let delta_uj = if cur >= prev {
+        cur - prev
+    } else if domain.max_uj > prev {
+        domain.max_uj - prev + cur
+    } else {
+        return None;
+    };
+    let watts = (delta_uj as f64 / 1_000_000.0 / dt) as f32;
+    (watts.is_finite() && (0.0..=1000.0).contains(&watts)).then_some(watts)
+}
+
+fn parse_uevent(path: &Path) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    if let Ok(text) = fs::read_to_string(path) {
+        for line in text.lines() {
+            if let Some((k, v)) = line.split_once('=') {
+                map.insert(k.trim().to_owned(), v.trim().to_owned());
+            }
+        }
+    }
+    map
+}
+
+fn parse_pcie_gen(speed: &str) -> Option<u32> {
+    let s = speed.trim();
+    if s.starts_with("2.5") {
+        Some(1)
+    } else if s.starts_with("5.0") || s.starts_with("5 ") {
+        Some(2)
+    } else if s.starts_with("8.0") || s.starts_with("8 ") {
+        Some(3)
+    } else if s.starts_with("16.0") || s.starts_with("16 ") {
+        Some(4)
+    } else if s.starts_with("32.0") || s.starts_with("32 ") {
+        Some(5)
+    } else if s.starts_with("64.0") || s.starts_with("64 ") {
+        Some(6)
+    } else {
+        None
+    }
+}
+
+fn first_hwmon_dir(device_dir: &Path) -> Option<PathBuf> {
+    let mut entries: Vec<PathBuf> = fs::read_dir(device_dir.join("hwmon"))
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .collect();
+    entries.sort();
+    entries.into_iter().next()
+}
+
+fn discover_drm_gpus(mem_total: u64) -> Vec<DrmGpu> {
+    let Ok(entries) = fs::read_dir("/sys/class/drm") else {
+        return Vec::new();
+    };
+    let mut names: Vec<_> = entries
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if name.starts_with("card") && name[4..].bytes().all(|b| b.is_ascii_digit()) {
+                Some((name, e.path()))
+            } else {
+                None
+            }
+        })
+        .collect();
+    names.sort_by(|a, b| a.0.cmp(&b.0));
+
+    let mut raw_cards = Vec::new();
+    let mut pci_queries = Vec::new();
+    for (name, card_path) in names {
+        let dev = card_path.join("device");
+        if !dev.exists() {
+            continue;
+        }
+        let vendor = read_trimmed(&dev.join("vendor")).unwrap_or_default();
+        let device = read_trimmed(&dev.join("device")).unwrap_or_default();
+        if !vendor.is_empty() && !device.is_empty() {
+            pci_queries.push((vendor.clone(), device.clone()));
+        }
+        raw_cards.push((name, dev, vendor, device));
+    }
+
+    let pci_names = super::pci_ids::lookup_pci_devices(&pci_queries);
+    let kernel_ver = kernel_release_short();
+    let mut gpus = Vec::new();
+    let mut seen_pci_slots: HashSet<String> = HashSet::new();
+    let has_nvidia_proc = Path::new("/proc/driver/nvidia/version").exists();
+    let nv_discovery_rows = if has_nvidia_proc
+        || raw_cards.iter().any(|(_, _, v, _)| v == "0x10de")
+    {
+        query_nvidia_smi()
+    } else {
+        Vec::new()
+    };
+
+    for (name, dev, vendor, device) in raw_cards {
+        let uevent = parse_uevent(&dev.join("uevent"));
+        let driver = uevent.get("DRIVER").cloned().unwrap_or_default();
+        let pci_slot = uevent
+            .get("PCI_SLOT_NAME")
+            .map(|s| normalize_pci_bus_id(s));
+        if let Some(slot) = &pci_slot {
+            seen_pci_slots.insert(slot.clone());
+        }
+        let is_nvidia = vendor == "0x10de" && driver != "nouveau";
+        let nv_match = if is_nvidia {
+            pci_slot
+                .as_deref()
+                .and_then(|s| nv_discovery_rows.iter().find(|r| r.bus_id == s))
+        } else {
+            None
+        };
+
+        let norm_v = vendor
+            .strip_prefix("0x")
+            .unwrap_or(&vendor)
+            .to_ascii_lowercase();
+        let norm_d = device
+            .strip_prefix("0x")
+            .unwrap_or(&device)
+            .to_ascii_lowercase();
+        let label = nv_match
+            .and_then(|r| (!r.name.is_empty()).then(|| r.name.clone()))
+            .or_else(|| {
+                pci_names
+                    .get(&(norm_v.clone(), norm_d))
+                    .map(|(vn, dn)| super::pci_ids::format_pci_label(vn, dn))
+            })
+            .unwrap_or_else(|| {
+                let vendor_name = match vendor.as_str() {
+                    "0x1002" => "AMD GPU",
+                    "0x8086" => "Intel GPU",
+                    "0x10de" => "NVIDIA GPU",
+                    _ => "GPU",
+                };
+                if device.is_empty() {
+                    format!("{vendor_name} ({name})")
+                } else {
+                    format!("{vendor_name} {device} ({name})")
+                }
+            });
+
+        let vram_total = read_u64(&dev.join("mem_info_vram_total"))
+            .filter(|&v| v > 0)
+            .or_else(|| nv_match.map(|r| r.mem_total).filter(|&v| v > 0))
+            .unwrap_or(0);
+        let gtt_total = read_u64(&dev.join("mem_info_gtt_total")).unwrap_or(0);
+        let intel_integrated = vendor == "0x8086" && vram_total == 0;
+        let shared_total = if gtt_total > 0 {
+            gtt_total
+        } else if intel_integrated {
+            mem_total / 2
+        } else {
+            0
+        };
+
+        let mut xe_gts = Vec::new();
+        let mut engines = Vec::new();
+        if driver == "xe" {
+            let gt0 = dev.join("tile0/gt0");
+            if gt0.is_dir() {
+                let idle = gt0.join("gtidle/idle_residency_ms");
+                xe_gts.push(XeGt {
+                    freq_dir: gt0.join("freq0"),
+                    idle_path: idle.is_file().then_some(idle),
+                    prev_idle_ms: None,
+                });
+                engines.push("3D".to_owned());
+            }
+            let gt1 = dev.join("tile0/gt1");
+            if gt1.is_dir() {
+                let idle = gt1.join("gtidle/idle_residency_ms");
+                if idle.is_file() {
+                    xe_gts.push(XeGt {
+                        freq_dir: gt1.join("freq0"),
+                        idle_path: Some(idle),
+                        prev_idle_ms: None,
+                    });
+                    engines.push("Video".to_owned());
+                }
+            }
+        } else if driver == "amdgpu" {
+            engines = vec![
+                "3D".to_owned(),
+                "Compute".to_owned(),
+                "Copy".to_owned(),
+                "Video".to_owned(),
+            ];
+        } else if is_nvidia {
+            engines = vec![
+                "3D".to_owned(),
+                "Video Encode".to_owned(),
+                "Video Decode".to_owned(),
+            ];
+        }
+        if engines.is_empty() {
+            engines.push("3D".to_owned());
+        }
+
+        let driver_version = nv_match
+            .and_then(|r| (!r.driver_version.is_empty()).then(|| format!("NVIDIA {}", r.driver_version)))
+            .or_else(|| {
+                if !driver.is_empty() {
+                    read_trimmed(&PathBuf::from(format!("/sys/module/{driver}/version"))).or_else(
+                        || (!kernel_ver.is_empty()).then(|| format!("{driver} (Linux {kernel_ver})")),
+                    )
+                } else {
+                    None
+                }
+            });
+
+        let hwmon_dir = first_hwmon_dir(&dev);
+        let temp_max = hwmon_dir
+            .as_ref()
+            .and_then(|h| read_trimmed(&h.join("temp1_crit")))
+            .and_then(|s| parse_hwmon_temp_millic(&s));
+
+        let luid = name
+            .strip_prefix("card")
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or(gpus.len() as u64);
+        gpus.push(DrmGpu {
+            luid,
+            dev_path: dev,
+            pci_slot,
+            driver,
+            vendor_hex: vendor,
+            info: Arc::new(GpuInfo {
+                id: luid.to_string(),
+                name: label,
+                dedicated_total: vram_total,
+                shared_total,
+                engines,
+                temperature_max: temp_max,
+                intel_integrated,
+                driver_version,
+                ..Default::default()
+            }),
+            hwmon_dir,
+            xe_gts,
+            last_sample_at: None,
+            is_nvidia,
+        });
+    }
+
+    // Synthesize headless/modeset=0 NVIDIA GPUs reported by nvidia-smi.
+    for row in &nv_discovery_rows {
+        if !row.bus_id.is_empty() && seen_pci_slots.contains(&row.bus_id) {
+            continue;
+        }
+        let luid = 100u64 + gpus.len() as u64;
+        let name = if row.name.is_empty() {
+            format!("NVIDIA GPU ({})", row.bus_id)
+        } else {
+            row.name.clone()
+        };
+        let driver_version = (!row.driver_version.is_empty())
+            .then(|| format!("NVIDIA {}", row.driver_version));
+        gpus.push(DrmGpu {
+            luid,
+            dev_path: PathBuf::new(),
+            pci_slot: (!row.bus_id.is_empty()).then(|| row.bus_id.clone()),
+            driver: "nvidia".to_owned(),
+            vendor_hex: "0x10de".to_owned(),
+            info: Arc::new(GpuInfo {
+                id: luid.to_string(),
+                name,
+                dedicated_total: row.mem_total,
+                shared_total: 0,
+                engines: vec![
+                    "3D".to_owned(),
+                    "Video Encode".to_owned(),
+                    "Video Decode".to_owned(),
+                ],
+                driver_version,
+                ..Default::default()
+            }),
+            hwmon_dir: None,
+            xe_gts: Vec::new(),
+            last_sample_at: None,
+            is_nvidia: true,
+        });
+    }
+    gpus
+}
+
+/// Computes active utilization % from monotonically increasing idle residency ms.
+pub fn idle_residency_busy_pct(prev_idle_ms: u64, cur_idle_ms: u64, dt_ms: f64) -> Option<f32> {
+    if dt_ms <= 10.0 {
+        return None;
+    }
+    let delta_idle = cur_idle_ms.checked_sub(prev_idle_ms)? as f64;
+    let busy = (1.0 - (delta_idle / dt_ms)) * 100.0;
+    Some(busy.clamp(0.0, 100.0) as f32)
+}
+
+/// Parses `drm-pdev`, `drm-client-id`, `drm-resident-vram`, `drm-resident-system`,
+/// `drm-resident-gtt`, `drm-total-system` from `/proc/<pid>/fdinfo/<fd>`.
+pub fn parse_drm_fdinfo(text: &str) -> Option<(String, String, u64, u64)> {
+    let mut pdev = None;
+    let mut client_id = None;
+    let mut vram = 0u64;
+    let mut total_vram = 0u64;
+    let mut sys_mem = 0u64;
+    let mut total_sys = 0u64;
+    for line in text.lines() {
+        let Some((k, v)) = line.split_once(':') else {
+            continue;
+        };
+        let k = k.trim();
+        let v = v.trim();
+        match k {
+            "drm-pdev" => pdev = Some(v.to_owned()),
+            "drm-client-id" => client_id = Some(v.to_owned()),
+            "drm-resident-vram" | "drm-resident-vram0" | "drm-memory-vram" => {
+                vram = vram.saturating_add(parse_fdinfo_bytes(v));
+            }
+            "drm-total-vram" | "drm-total-vram0" => {
+                total_vram = total_vram.saturating_add(parse_fdinfo_bytes(v));
+            }
+            "drm-resident-system"
+            | "drm-resident-system0"
+            | "drm-resident-gtt"
+            | "drm-memory-gtt" => {
+                sys_mem = sys_mem.saturating_add(parse_fdinfo_bytes(v));
+            }
+            "drm-total-system" | "drm-total-system0" | "drm-total-gtt" => {
+                total_sys = total_sys.saturating_add(parse_fdinfo_bytes(v));
+            }
+            _ => {}
+        }
+    }
+    let dedicated = if vram > 0 { vram } else { total_vram };
+    let shared = if sys_mem > 0 { sys_mem } else { total_sys };
+    Some((pdev?, client_id?, dedicated, shared))
+}
+
+fn parse_fdinfo_bytes(val: &str) -> u64 {
+    let mut it = val.split_whitespace();
+    let Some(num) = it.next().and_then(|s| s.parse::<u64>().ok()) else {
+        return 0;
+    };
+    match it.next() {
+        Some("KiB") => num.saturating_mul(1024),
+        Some("MiB") => num.saturating_mul(1024 * 1024),
+        Some("GiB") => num.saturating_mul(1024 * 1024 * 1024),
+        _ => num,
+    }
+}
+
+fn sample_drm_fdinfo_memory(target_slots: &HashSet<String>) -> HashMap<String, (u64, u64)> {
+    let mut totals: HashMap<String, (u64, u64)> = HashMap::new();
+    if target_slots.is_empty() {
+        return totals;
+    }
+    let mut seen_clients: HashSet<(String, String)> = HashSet::new();
+    let Ok(procs) = fs::read_dir("/proc") else {
+        return totals;
+    };
+    for proc_entry in procs.flatten() {
+        let name = proc_entry.file_name();
+        let Some(pid_str) = name.to_str() else {
+            continue;
+        };
+        if !pid_str.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        let fd_dir = proc_entry.path().join("fd");
+        let Ok(fds) = fs::read_dir(&fd_dir) else {
+            continue;
+        };
+        for fd in fds.flatten() {
+            let Ok(target) = fs::read_link(fd.path()) else {
+                continue;
+            };
+            let s = target.to_string_lossy();
+            if !(s.starts_with("/dev/dri/renderD") || s.starts_with("/dev/dri/card")) {
+                continue;
+            }
+            let fdinfo_path = proc_entry.path().join("fdinfo").join(fd.file_name());
+            if let Ok(text) = fs::read_to_string(fdinfo_path)
+                && let Some((pdev, cid, vram, shared)) = parse_drm_fdinfo(&text)
+                && target_slots.contains(&pdev)
+                && seen_clients.insert((pdev.clone(), cid))
+            {
+                let entry = totals.entry(pdev).or_insert((0, 0));
+                entry.0 = entry.0.saturating_add(vram);
+                entry.1 = entry.1.saturating_add(shared);
+            }
+        }
+    }
+    totals
+}
+
+/// Normalizes a PCI bus ID (e.g. `"00000000:01:00.0"` -> `"0000:01:00.0"`).
+pub fn normalize_pci_bus_id(raw: &str) -> String {
+    let lower = raw.trim().to_ascii_lowercase();
+    if let Some((domain, rest)) = lower.split_once(':')
+        && domain.len() > 4
+        && domain.bytes().all(|b| b == b'0' || b.is_ascii_hexdigit())
+    {
+        let trimmed = domain.trim_start_matches('0');
+        let norm_dom = if trimmed.len() <= 4 {
+            format!("{trimmed:0>4}")
+        } else {
+            domain.to_owned()
+        };
+        return format!("{norm_dom}:{rest}");
+    }
+    lower
+}
+
+/// Parses `amdgpu` `pp_dpm_sclk` / `pp_dpm_mclk` text into `(current_mhz, max_mhz)`.
+pub fn parse_amdgpu_dpm_clocks(text: &str) -> (Option<f32>, Option<f32>) {
+    let mut cur = None;
+    let mut max: Option<f32> = None;
+    for line in text.lines() {
+        let active = line.contains('*');
+        for tok in line.split_whitespace() {
+            let Some(num_s) = tok.strip_suffix("Mhz").or_else(|| tok.strip_suffix("MHz")) else {
+                continue;
+            };
+            if let Ok(mhz) = num_s.parse::<f32>()
+                && mhz.is_finite()
+                && mhz > 0.0
+            {
+                if active {
+                    cur = Some(mhz);
+                }
+                max = Some(max.map_or(mhz, |m| m.max(mhz)));
+            }
+        }
+    }
+    (cur, max)
+}
+
+#[derive(Debug, Default, PartialEq)]
+struct NvidiaSmiRow {
+    bus_id: String,
+    name: String,
+    driver_version: String,
+    util: f32,
+    mem_util: Option<f32>,
+    enc_util: f32,
+    dec_util: f32,
+    mem_used: u64,
+    mem_total: u64,
+    temp: Option<f32>,
+    fan_pct: Option<f32>,
+    power_w: Option<f32>,
+    power_limit_w: Option<f32>,
+    clock_mhz: Option<f32>,
+    clock_max_mhz: Option<f32>,
+    mem_clock_mhz: Option<f32>,
+    pcie_gen: Option<u32>,
+    pcie_width: Option<u32>,
+}
+
+fn parse_nvidia_smi_csv(text: &str) -> Vec<NvidiaSmiRow> {
+    let parse_f = |s: &str| {
+        let t = s.trim();
+        if t.is_empty() || t == "[N/A]" || t == "N/A" || t.contains("Not Supported") {
+            None
+        } else {
+            t.parse::<f32>().ok().filter(|v| v.is_finite())
+        }
+    };
+    let parse_u = |s: &str| {
+        let t = s.trim();
+        if t.is_empty() || t == "[N/A]" || t == "N/A" || t.contains("Not Supported") {
+            None
+        } else {
+            t.parse::<u32>().ok()
+        }
+    };
+    text.lines()
+        .filter_map(|line| {
+            let cols: Vec<&str> = line.split(',').collect();
+            if cols.len() < 18 {
+                return None;
+            }
+            Some(NvidiaSmiRow {
+                bus_id: normalize_pci_bus_id(cols[0]),
+                name: cols[1].trim().to_owned(),
+                driver_version: cols[2].trim().to_owned(),
+                util: parse_f(cols[3]).unwrap_or(0.0).clamp(0.0, 100.0),
+                mem_util: parse_f(cols[4]).map(|v| v.clamp(0.0, 100.0)),
+                enc_util: parse_f(cols[5]).unwrap_or(0.0).clamp(0.0, 100.0),
+                dec_util: parse_f(cols[6]).unwrap_or(0.0).clamp(0.0, 100.0),
+                mem_used: parse_f(cols[7])
+                    .map(|mb| (mb * 1024.0 * 1024.0) as u64)
+                    .unwrap_or(0),
+                mem_total: parse_f(cols[8])
+                    .map(|mb| (mb * 1024.0 * 1024.0) as u64)
+                    .unwrap_or(0),
+                temp: parse_f(cols[9]),
+                fan_pct: parse_f(cols[10]),
+                power_w: parse_f(cols[11]),
+                power_limit_w: parse_f(cols[12]),
+                clock_mhz: parse_f(cols[13]),
+                clock_max_mhz: parse_f(cols[14]),
+                mem_clock_mhz: parse_f(cols[15]),
+                pcie_gen: parse_u(cols[16]).filter(|&g| g > 0),
+                pcie_width: parse_u(cols[17]).filter(|&w| w > 0 && w <= 64),
+            })
+        })
+        .collect()
+}
+
+fn query_nvidia_smi() -> Vec<NvidiaSmiRow> {
+    let Ok(out) = Command::new("nvidia-smi")
+        .args([
+            "--query-gpu=pci.bus_id,name,driver_version,utilization.gpu,utilization.memory,utilization.encoder,utilization.decoder,memory.used,memory.total,temperature.gpu,fan.speed,power.draw,power.limit,clocks.gr,clocks.max.gr,clocks.mem,pcie.link.gen.current,pcie.link.width.current",
+            "--format=csv,noheader,nounits",
+        ])
+        .output()
+    else {
+        return Vec::new();
+    };
+    if !out.status.success() {
+        return Vec::new();
+    }
+    parse_nvidia_smi_csv(&String::from_utf8_lossy(&out.stdout))
+}
+
+fn sample_gpus(
+    cards: &mut [DrmGpu],
+    now: Instant,
+    fdinfo_mem: &HashMap<String, (u64, u64)>,
+) -> Vec<GpuStats> {
+    let any_nvidia = cards.iter().any(|c| c.is_nvidia);
+    let nvidia_rows = if any_nvidia {
+        query_nvidia_smi()
+    } else {
+        Vec::new()
+    };
+    let mut nv_idx = 0usize;
+
+    cards
+        .iter_mut()
+        .map(|card| {
+            let dt_ms = card
+                .last_sample_at
+                .map(|t| now.saturating_duration_since(t).as_secs_f64() * 1000.0);
+            card.last_sample_at = Some(now);
+
+            let mut stats = GpuStats {
+                info: card.info.clone(),
+                util_source: GpuUtilSource::Windows,
+                engines: vec![0.0; card.info.engines.len()],
+                ..Default::default()
+            };
+            let mut details = GpuDetails::default();
+            let mut has_details = false;
+
+            if card.driver == "xe" && !card.xe_gts.is_empty() {
+                let mut gt_busy = Vec::with_capacity(card.xe_gts.len());
+                for (i, gt) in card.xe_gts.iter_mut().enumerate() {
+                    let mut pct = 0.0f32;
+                    if let Some(idle_path) = &gt.idle_path
+                        && let Some(cur_idle) = read_u64(idle_path)
+                    {
+                        if let (Some(prev), Some(dt)) = (gt.prev_idle_ms, dt_ms)
+                            && let Some(b) = idle_residency_busy_pct(prev, cur_idle, dt)
+                        {
+                            pct = b;
+                        }
+                        gt.prev_idle_ms = Some(cur_idle);
+                    }
+                    if i < stats.engines.len() {
+                        stats.engines[i] = pct;
+                    }
+                    gt_busy.push(pct);
+                }
+                stats.util = gt_busy.iter().copied().fold(0.0f32, f32::max);
+
+                let gt0 = &card.xe_gts[0];
+                stats.clock_mhz = read_u64(&gt0.freq_dir.join("act_freq"))
+                    .or_else(|| read_u64(&gt0.freq_dir.join("cur_freq")))
+                    .map(|v| v as f32);
+                stats.clock_max_mhz = read_u64(&gt0.freq_dir.join("max_freq"))
+                    .or_else(|| read_u64(&gt0.freq_dir.join("rp0_freq")))
+                    .map(|v| v as f32);
+                if let Some(min_f) = read_u64(&gt0.freq_dir.join("min_freq"))
+                    .or_else(|| read_u64(&gt0.freq_dir.join("rpn_freq")))
+                    .map(|v| v as f32)
+                {
+                    stats.integrated_sensors = Some(IntegratedGpuSensors {
+                        state: SensorState::Ready,
+                        clock_mhz: stats.clock_mhz,
+                        minimum_clock_mhz: Some(min_f),
+                        maximum_clock_mhz: stats.clock_max_mhz,
+                        gt_activity_percent: gt_busy.first().copied(),
+                        media_activity_percent: gt_busy.get(1).copied(),
+                        ..Default::default()
+                    });
+                }
+            } else if card.driver == "i915" {
+                stats.clock_mhz = read_u64(&card.dev_path.join("gt_act_freq_mhz"))
+                    .or_else(|| read_u64(&card.dev_path.join("gt/gt0/rps_act_freq_mhz")))
+                    .map(|v| v as f32);
+                stats.clock_max_mhz = read_u64(&card.dev_path.join("gt_max_freq_mhz"))
+                    .or_else(|| read_u64(&card.dev_path.join("gt/gt0/rps_max_freq_mhz")))
+                    .map(|v| v as f32);
+                if let Some(busy) = read_u64(&card.dev_path.join("gpu_busy_percent")) {
+                    let b = (busy as f32).clamp(0.0, 100.0);
+                    stats.util = b;
+                    if let Some(slot) = stats.engines.first_mut() {
+                        *slot = b;
+                    }
+                }
+            } else if card.driver == "amdgpu" {
+                let busy = read_u64(&card.dev_path.join("gpu_busy_percent"))
+                    .map(|v| (v as f32).clamp(0.0, 100.0))
+                    .unwrap_or(0.0);
+                let video = read_u64(&card.dev_path.join("vcn_busy_percent"))
+                    .or_else(|| read_u64(&card.dev_path.join("mm_busy_percent")))
+                    .map(|v| (v as f32).clamp(0.0, 100.0))
+                    .unwrap_or(0.0);
+                if let Some(slot) = stats.engines.get_mut(0) {
+                    *slot = busy;
+                }
+                if let Some(slot) = stats.engines.get_mut(3) {
+                    *slot = video;
+                }
+                stats.util = busy.max(video);
+                stats.dedicated_used = read_u64(&card.dev_path.join("mem_info_vram_used")).unwrap_or(0);
+                stats.shared_used = read_u64(&card.dev_path.join("mem_info_gtt_used")).unwrap_or(0);
+                if let Ok(sclk) = fs::read_to_string(card.dev_path.join("pp_dpm_sclk")) {
+                    let (cur, max) = parse_amdgpu_dpm_clocks(&sclk);
+                    stats.clock_mhz = stats.clock_mhz.or(cur);
+                    stats.clock_max_mhz = stats.clock_max_mhz.or(max);
+                }
+                if let Ok(mclk) = fs::read_to_string(card.dev_path.join("pp_dpm_mclk")) {
+                    let (cur, _) = parse_amdgpu_dpm_clocks(&mclk);
+                    stats.memory_clock_mhz = stats.memory_clock_mhz.or(cur);
+                }
+            } else {
+                let busy = read_u64(&card.dev_path.join("gpu_busy_percent"))
+                    .map(|v| (v as f32).clamp(0.0, 100.0))
+                    .unwrap_or(0.0);
+                stats.util = busy;
+                if let Some(slot) = stats.engines.first_mut() {
+                    *slot = busy;
+                }
+                stats.dedicated_used = read_u64(&card.dev_path.join("mem_info_vram_used")).unwrap_or(0);
+                stats.shared_used = read_u64(&card.dev_path.join("mem_info_gtt_used")).unwrap_or(0);
+            }
+
+            if let Some(slot) = &card.pci_slot
+                && let Some(&(fd_vram, fd_shared)) = fdinfo_mem.get(slot)
+            {
+                if stats.dedicated_used == 0 && fd_vram > 0 {
+                    stats.dedicated_used = fd_vram;
+                }
+                if stats.shared_used == 0 && fd_shared > 0 {
+                    stats.shared_used = fd_shared;
+                }
+            }
+
+            if let Some(h) = &card.hwmon_dir {
+                for idx in 1..=4 {
+                    let input = h.join(format!("temp{idx}_input"));
+                    let Some(temp_c) =
+                        read_trimmed(&input).and_then(|s| parse_hwmon_temp_millic(&s))
+                    else {
+                        continue;
+                    };
+                    let label = read_trimmed(&h.join(format!("temp{idx}_label")))
+                        .unwrap_or_default()
+                        .to_ascii_lowercase();
+                    if label.contains("junction") || label.contains("hotspot") {
+                        details.hotspot_c = details.hotspot_c.or(Some(temp_c));
+                        has_details = true;
+                    } else if label.contains("mem") {
+                        details.memory_c = details.memory_c.or(Some(temp_c));
+                        has_details = true;
+                    } else if label.contains("edge") || idx == 1 {
+                        stats.temperature = stats.temperature.or(Some(temp_c));
+                    } else if idx == 2 && details.hotspot_c.is_none() {
+                        details.hotspot_c = Some(temp_c);
+                        has_details = true;
+                    }
+                }
+                stats.fan_rpm = stats
+                    .fan_rpm
+                    .or_else(|| read_u64(&h.join("fan1_input")).map(|v| v as u32));
+                if details.fan_percent.is_none()
+                    && let Some(pwm) = read_u64(&h.join("pwm1"))
+                {
+                    let pwm_max = read_u64(&h.join("pwm1_max")).filter(|&m| m > 0).unwrap_or(255);
+                    details.fan_percent =
+                        Some(((pwm as f32 / pwm_max as f32) * 100.0).clamp(0.0, 100.0));
+                    has_details = true;
+                }
+                if let Some(uw) = read_u64(&h.join("power1_average"))
+                    .or_else(|| read_u64(&h.join("power1_input")))
+                {
+                    stats.board_power = Some(uw as f32 / 1_000_000.0);
+                }
+                if let Some(cap) = read_u64(&h.join("power1_cap")) {
+                    stats.board_power_limit = Some(cap as f32 / 1_000_000.0);
+                }
+                if stats.clock_mhz.is_none()
+                    && let Some(hz) = read_u64(&h.join("freq1_input"))
+                {
+                    stats.clock_mhz = Some(hz as f32 / 1_000_000.0);
+                }
+                if stats.memory_clock_mhz.is_none()
+                    && let Some(hz) = read_u64(&h.join("freq2_input"))
+                {
+                    stats.memory_clock_mhz = Some(hz as f32 / 1_000_000.0);
+                }
+            }
+
+            if let Some(speed) = read_trimmed(&card.dev_path.join("current_link_speed"))
+                && let Some(pcie_gen) = parse_pcie_gen(&speed)
+            {
+                details.generation = Some(pcie_gen);
+                has_details = true;
+            }
+            if let Some(width) = read_u64(&card.dev_path.join("current_link_width"))
+                .filter(|&w| w > 0 && w <= 64)
+            {
+                details.lanes = Some(width as u32);
+                has_details = true;
+            }
+
+            if card.is_nvidia
+                && let Some(row) = card
+                    .pci_slot
+                    .as_deref()
+                    .and_then(|s| nvidia_rows.iter().find(|r| r.bus_id == s))
+                    .or_else(|| nvidia_rows.get(nv_idx))
+            {
+                nv_idx += 1;
+                stats.util = row.util.max(row.enc_util).max(row.dec_util);
+                if let Some(slot) = stats.engines.get_mut(0) {
+                    *slot = row.util;
+                }
+                if let Some(slot) = stats.engines.get_mut(1) {
+                    *slot = row.enc_util;
+                }
+                if let Some(slot) = stats.engines.get_mut(2) {
+                    *slot = row.dec_util;
+                }
+                stats.util_source = GpuUtilSource::Nvml;
+                stats.dedicated_used = row.mem_used;
+                if row.mem_total > 0 && card.info.dedicated_total == 0 {
+                    let mut updated = (*card.info).clone();
+                    updated.dedicated_total = row.mem_total;
+                    card.info = Arc::new(updated);
+                    stats.info = card.info.clone();
+                }
+                stats.temperature = stats.temperature.or(row.temp);
+                stats.board_power = stats.board_power.or(row.power_w);
+                stats.board_power_limit = stats.board_power_limit.or(row.power_limit_w);
+                stats.clock_mhz = stats.clock_mhz.or(row.clock_mhz);
+                stats.clock_max_mhz = stats.clock_max_mhz.or(row.clock_max_mhz);
+                stats.memory_clock_mhz = stats.memory_clock_mhz.or(row.mem_clock_mhz);
+                if let Some(mu) = row.mem_util {
+                    details.memory_activity = Some(mu);
+                    has_details = true;
+                }
+                if let Some(fp) = row.fan_pct {
+                    details.fan_percent = Some(fp);
+                    has_details = true;
+                }
+                if let Some(pcie_gen) = row.pcie_gen {
+                    details.generation = details.generation.or(Some(pcie_gen));
+                    has_details = true;
+                }
+                if let Some(lanes) = row.pcie_width {
+                    details.lanes = details.lanes.or(Some(lanes));
+                    has_details = true;
+                }
+            }
+
+            let _ = &card.vendor_hex;
+            if has_details {
+                stats.details = Some(Arc::new(details));
+            }
+            stats
+        })
+        .collect()
+}
+
+fn is_whole_disk(name: &str) -> bool {
+    if name.starts_with("loop")
+        || name.starts_with("ram")
+        || name.starts_with("dm-")
+        || name.starts_with("sr")
+        || name.starts_with("zram")
+    {
+        return false;
+    }
+    Path::new("/sys/block").join(name).join("device").exists()
+}
+
+fn partition_to_disk(dev_name: &str, whole_disks: &HashSet<String>) -> Option<String> {
+    if whole_disks.contains(dev_name) {
+        return Some(dev_name.to_owned());
+    }
+    for disk in whole_disks {
+        if let Some(suffix) = dev_name.strip_prefix(disk.as_str())
+            && !suffix.is_empty()
+            && (suffix.bytes().all(|b| b.is_ascii_digit())
+                || (suffix.starts_with('p')
+                    && suffix.len() > 1
+                    && suffix[1..].bytes().all(|b| b.is_ascii_digit())))
+        {
+            return Some(disk.clone());
+        }
+    }
+    None
+}
+
+fn read_disk_mounts(whole_disks: &[String]) -> HashMap<String, Vec<String>> {
+    let mut map: HashMap<String, BTreeSet<String>> = HashMap::new();
+    let disk_set: HashSet<String> = whole_disks.iter().cloned().collect();
+    let Ok(text) = fs::read_to_string("/proc/mounts") else {
+        return HashMap::new();
+    };
+    for line in text.lines() {
+        let mut fields = line.split_whitespace();
+        let Some(src) = fields.next() else { continue };
+        let Some(mount_raw) = fields.next() else {
+            continue;
+        };
+        if !src.starts_with("/dev/") {
+            continue;
+        }
+        let mount = mount_raw.replace("\\040", " ");
+        let resolved = fs::canonicalize(src)
+            .ok()
+            .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+            .unwrap_or_else(|| src.trim_start_matches("/dev/").to_owned());
+
+        if resolved.starts_with("dm-") {
+            if let Ok(slaves) = fs::read_dir(format!("/sys/block/{resolved}/slaves")) {
+                for slave in slaves.flatten() {
+                    let sname = slave.file_name().to_string_lossy().into_owned();
+                    if let Some(disk) = partition_to_disk(&sname, &disk_set) {
+                        map.entry(disk).or_default().insert(mount.clone());
+                    }
+                }
+            }
+        } else if let Some(disk) = partition_to_disk(&resolved, &disk_set) {
+            map.entry(disk).or_default().insert(mount);
+        }
+    }
+    map.into_iter()
+        .map(|(k, v)| {
+            let mut short: Vec<String> = v
+                .iter()
+                .filter(|m| {
+                    let comps = m.split('/').filter(|s| !s.is_empty()).count();
+                    comps <= 2 && !m.starts_with("/run/") && !m.starts_with("/snap/")
+                })
+                .cloned()
+                .collect();
+            if short.is_empty() {
+                short = v.into_iter().take(3).collect();
+            } else {
+                short.sort_by_key(|m| (m.matches('/').count(), m.len()));
+                short.truncate(4);
+            }
+            (k, short)
+        })
+        .collect()
+}
+
+fn find_disk_hwmon_temps(disk_name: &str) -> (Option<PathBuf>, Option<PathBuf>) {
+    let sys_dev = Path::new("/sys/block").join(disk_name).join("device");
+    let mut candidates = vec![sys_dev.clone()];
+    if disk_name.starts_with("nvme")
+        && let Some((ctrl, _)) = disk_name.split_once('n')
+    {
+        candidates.push(Path::new("/sys/class/nvme").join(ctrl));
+    }
+    for base in candidates {
+        if let Ok(entries) = fs::read_dir(&base) {
+            for e in entries.flatten() {
+                let fname = e.file_name().to_string_lossy().into_owned();
+                if fname.starts_with("hwmon") {
+                    let t1 = e.path().join("temp1_input");
+                    if t1.is_file() {
+                        let tmax = e.path().join("temp1_max");
+                        return (Some(t1), tmax.is_file().then_some(tmax));
+                    }
+                }
+            }
+        }
+        if let Some(h) = first_hwmon_dir(&base) {
+            let t1 = h.join("temp1_input");
+            if t1.is_file() {
+                let tmax = h.join("temp1_max");
+                return (Some(t1), tmax.is_file().then_some(tmax));
+            }
+        }
+    }
+    (None, None)
+}
+
+fn disk_driver_name(disk_name: &str) -> Option<String> {
+    let sys_dev = Path::new("/sys/block").join(disk_name).join("device");
+    for candidate in [sys_dev.join("driver"), sys_dev.join("../driver")] {
+        if let Ok(target) = fs::read_link(candidate)
+            && let Some(name) = target.file_name()
+        {
+            return Some(name.to_string_lossy().into_owned());
+        }
+    }
+    if disk_name.starts_with("nvme") {
+        Some("nvme".into())
+    } else {
+        None
+    }
+}
+
+fn list_whole_disks() -> Vec<(String, u64, u64, u64, u64, u64)> {
+    let Ok(text) = fs::read_to_string("/proc/diskstats") else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        if fields.len() < 14 {
+            continue;
+        }
+        let name = fields[2];
+        if !is_whole_disk(name) {
+            continue;
+        }
+        let reads_completed = fields[3].parse::<u64>().unwrap_or(0);
+        let read_sectors = fields[5].parse::<u64>().unwrap_or(0);
+        let writes_completed = fields[7].parse::<u64>().unwrap_or(0);
+        let write_sectors = fields[9].parse::<u64>().unwrap_or(0);
+        let io_ms = fields[12].parse::<u64>().unwrap_or(0);
+        out.push((
+            name.to_owned(),
+            read_sectors,
+            write_sectors,
+            io_ms,
+            reads_completed.saturating_add(writes_completed),
+            out.len() as u64,
+        ));
+    }
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sample_disks(
+    prev_map: &mut HashMap<String, DiskPrev>,
+    infos: &mut HashMap<String, Arc<DiskInfo>>,
+    hwmons: &mut HashMap<String, (Option<PathBuf>, Option<PathBuf>)>,
+    mounts: &HashMap<String, Vec<String>>,
+    dt_secs: Option<f64>,
+) -> Vec<DiskStats> {
+    let disks = list_whole_disks();
+    let mut out = Vec::with_capacity(disks.len());
+    for (disk_idx, (name, read_sectors, write_sectors, io_ms, ios_completed, _)) in
+        disks.into_iter().enumerate()
+    {
+        let volumes = mounts
+            .get(&name)
+            .filter(|v| !v.is_empty())
+            .cloned()
+            .unwrap_or_else(|| vec![format!("/dev/{name}")]);
+
+        let info = match infos.get(&name) {
+            Some(existing) if existing.index == disk_idx as u32 && existing.volumes == volumes => {
+                existing.clone()
+            }
+            _ => {
+                let sys = Path::new("/sys/block").join(&name);
+                let model =
+                    read_trimmed(&sys.join("device/model")).unwrap_or_else(|| name.clone());
+                let size = read_u64(&sys.join("size"))
+                    .map(|sectors| sectors.saturating_mul(512))
+                    .unwrap_or(0);
+                let rotational = read_u64(&sys.join("queue/rotational"));
+                let ssd = rotational.map(|r| r == 0);
+                let removable = read_u64(&sys.join("removable")).is_some_and(|r| r != 0);
+                let bus = if name.starts_with("nvme") {
+                    "nvme"
+                } else if name.starts_with("mmcblk") {
+                    "sd"
+                } else {
+                    "sata"
+                };
+                let info = Arc::new(DiskInfo {
+                    index: disk_idx as u32,
+                    model,
+                    size,
+                    bus,
+                    ssd,
+                    removable,
+                    volumes,
+                    driver: disk_driver_name(&name),
+                    ..Default::default()
+                });
+                infos.insert(name.clone(), info.clone());
+                info
+            }
+        };
+
+        let (temp_path, max_path) = hwmons
+            .entry(name.clone())
+            .or_insert_with(|| find_disk_hwmon_temps(&name));
+        let temperature = temp_path
+            .as_ref()
+            .and_then(|p| read_trimmed(p))
+            .and_then(|s| parse_hwmon_temp_millic(&s))
+            .map(|c| c.round());
+        let temperature_warning = max_path
+            .as_ref()
+            .and_then(|p| read_trimmed(p))
+            .and_then(|s| parse_hwmon_temp_millic(&s))
+            .map(|c| c.round());
+
+        let (read, write, active, response_ms) = match (prev_map.get(&name), dt_secs) {
+            (Some(p), Some(dt)) if dt > 0.05 => {
+                let dr = read_sectors.saturating_sub(p.read_sectors).saturating_mul(512);
+                let dw = write_sectors.saturating_sub(p.write_sectors).saturating_mul(512);
+                let d_io = io_ms.saturating_sub(p.io_ms);
+                let d_ios = ios_completed.saturating_sub(p.ios_completed);
+                let active_pct = ((d_io as f64 / (dt * 1000.0)) * 100.0).clamp(0.0, 100.0) as f32;
+                let resp = (d_ios > 0).then(|| d_io as f32 / d_ios as f32);
+                (
+                    Some((dr as f64 / dt).round() as u64),
+                    Some((dw as f64 / dt).round() as u64),
+                    Some(active_pct),
+                    resp,
+                )
+            }
+            _ => (None, None, None, None),
+        };
+
+        prev_map.insert(
+            name,
+            DiskPrev {
+                read_sectors,
+                write_sectors,
+                io_ms,
+                ios_completed,
+            },
+        );
+
+        out.push(DiskStats {
+            info,
+            active,
+            read,
+            write,
+            response_ms,
+            temperature,
+            temperature_warning,
+            ..Default::default()
+        });
+    }
+    out
+}
+
+/// On-demand Linux disk identity & basic NVMe health from sysfs/hwmon.
+pub fn disk_details(index: u32) -> DiskDetails {
+    let queried_at = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64;
+    let disks = list_whole_disks();
+    let Some((name, ..)) = disks.get(index as usize) else {
+        return DiskDetails {
+            index,
+            queried_at,
+            queries: vec![DiskQueryStatus {
+                query: DiskQuery::Open,
+                state: DiskQueryState::Unavailable,
+                win32_error: None,
+            }],
+            ..Default::default()
+        };
+    };
+
+    let sys = Path::new("/sys/block").join(name);
+    let nvme_ctrl = name
+        .starts_with("nvme")
+        .then(|| name.split_once('n').map(|(c, _)| Path::new("/sys/class/nvme").join(c)))
+        .flatten();
+
+    let model = read_trimmed(&sys.join("device/model"))
+        .or_else(|| nvme_ctrl.as_ref().and_then(|c| read_trimmed(&c.join("model"))));
+    let serial_number = nvme_ctrl
+        .as_ref()
+        .and_then(|c| read_trimmed(&c.join("serial")))
+        .or_else(|| read_trimmed(&sys.join("device/serial")));
+    let firmware_revision = nvme_ctrl
+        .as_ref()
+        .and_then(|c| read_trimmed(&c.join("firmware_rev")))
+        .or_else(|| read_trimmed(&sys.join("device/rev")));
+    let bus = if name.starts_with("nvme") {
+        "nvme"
+    } else if name.starts_with("mmcblk") {
+        "sd"
+    } else {
+        "sata"
+    };
+    let removable = read_u64(&sys.join("removable")).is_some_and(|r| r != 0);
+    let solid_state = read_u64(&sys.join("queue/rotational")).map(|r| r == 0);
+    let capacity_bytes = read_u64(&sys.join("size")).map(|s| s.saturating_mul(512));
+    let logical_sector_bytes = read_u64(&sys.join("queue/logical_block_size")).map(|v| v as u32);
+    let physical_sector_bytes = read_u64(&sys.join("queue/physical_block_size")).map(|v| v as u32);
+    let trim_enabled = read_u64(&sys.join("queue/discard_max_bytes")).map(|v| v > 0);
+    let whole_names: Vec<String> = disks.iter().map(|d| d.0.clone()).collect();
+    let mounts = read_disk_mounts(&whole_names);
+    let volumes = mounts
+        .get(name)
+        .filter(|v| !v.is_empty())
+        .cloned()
+        .unwrap_or_else(|| vec![format!("/dev/{name}")]);
+
+    let pcie_link = nvme_ctrl.as_ref().and_then(|c| {
+        let pci_dir = c.join("device");
+        let cur_gen = read_trimmed(&pci_dir.join("current_link_speed")).and_then(|s| parse_pcie_gen(&s));
+        let cur_lanes = read_u64(&pci_dir.join("current_link_width"))
+            .filter(|&w| w > 0 && w <= 64)
+            .map(|w| w as u32);
+        let max_gen = read_trimmed(&pci_dir.join("max_link_speed")).and_then(|s| parse_pcie_gen(&s));
+        let max_lanes = read_u64(&pci_dir.join("max_link_width"))
+            .filter(|&w| w > 0 && w <= 64)
+            .map(|w| w as u32);
+        let current = cur_gen.zip(cur_lanes).map(|(generation, lanes)| PcieLinkRate {
+            generation,
+            lanes,
+        });
+        let maximum = max_gen.zip(max_lanes).map(|(generation, lanes)| PcieLinkRate {
+            generation,
+            lanes,
+        });
+        (current.is_some() || maximum.is_some()).then_some(PcieLink {
+            current,
+            maximum,
+            tunneled: false,
+        })
+    });
+
+    let mut queries = vec![DiskQueryStatus {
+        query: DiskQuery::Identity,
+        state: DiskQueryState::Ready,
+        win32_error: None,
+    }];
+    let nvme_health = nvme_ctrl.as_ref().and_then(|ctrl| {
+        let h = first_hwmon_dir(ctrl)?;
+        let comp = read_trimmed(&h.join("temp1_input")).and_then(|s| parse_hwmon_temp_millic(&s))?;
+        let to_temp = |c: Option<f32>| match c {
+            Some(celsius) => {
+                let rounded = celsius.round();
+                NvmeTemperature {
+                    kelvin: (rounded + 273.15).round().max(0.0) as u16,
+                    celsius: Some(rounded),
+                }
+            }
+            None => NvmeTemperature {
+                kelvin: 0,
+                celsius: None,
+            },
+        };
+        let mut sensors = [NvmeTemperature {
+            kelvin: 0,
+            celsius: None,
+        }; 8];
+        for (i, slot) in sensors.iter_mut().enumerate() {
+            let p = h.join(format!("temp{}_input", i + 2));
+            if let Some(c) = read_trimmed(&p).and_then(|s| parse_hwmon_temp_millic(&s)) {
+                *slot = to_temp(Some(c));
+            }
+        }
+        queries.push(DiskQueryStatus {
+            query: DiskQuery::NvmeHealth,
+            state: DiskQueryState::Ready,
+            win32_error: None,
+        });
+        Some(NvmeHealth {
+            scope: "controller".into(),
+            critical_warning: 0,
+            temperature: to_temp(Some(comp)),
+            available_spare_percent: None,
+            spare_threshold_percent: None,
+            percentage_used: 0,
+            remaining_life_percent: 100,
+            data_units_read: crate::hardware::disk_details::DiskCounter(0),
+            data_units_written: crate::hardware::disk_details::DiskCounter(0),
+            host_read_bytes: None,
+            host_written_bytes: None,
+            host_read_commands: crate::hardware::disk_details::DiskCounter(0),
+            host_write_commands: crate::hardware::disk_details::DiskCounter(0),
+            controller_busy_minutes: crate::hardware::disk_details::DiskCounter(0),
+            power_cycles: crate::hardware::disk_details::DiskCounter(0),
+            power_on_hours: crate::hardware::disk_details::DiskCounter(0),
+            unsafe_shutdowns: crate::hardware::disk_details::DiskCounter(0),
+            media_errors: crate::hardware::disk_details::DiskCounter(0),
+            error_log_entries: crate::hardware::disk_details::DiskCounter(0),
+            warning_temperature_minutes: 0,
+            critical_temperature_minutes: 0,
+            temperature_sensors: sensors,
+            thermal_management: None,
+        })
+    });
+
+    DiskDetails {
+        index,
+        queried_at,
+        identity: Some(DiskIdentity {
+            model,
+            serial_number,
+            firmware_revision,
+            bus: bus.to_owned(),
+            bus_code: 0,
+            removable,
+        }),
+        capacity_bytes,
+        volumes,
+        solid_state,
+        logical_sector_bytes,
+        physical_sector_bytes,
+        trim_enabled,
+        pcie_link,
+        driver: disk_driver_name(name),
+        nvme_health,
+        via_service: false,
+        queries,
+        ..Default::default()
+    }
+}
+
+fn read_interface_addresses() -> HashMap<String, (Vec<String>, Vec<String>)> {
+    let mut map: HashMap<String, (Vec<String>, Vec<String>)> = HashMap::new();
+    let mut addrs: *mut libc::ifaddrs = std::ptr::null_mut();
+    if unsafe { libc::getifaddrs(&mut addrs) } != 0 || addrs.is_null() {
+        return map;
+    }
+    let mut cur = addrs;
+    while !cur.is_null() {
+        let ifa = unsafe { &*cur };
+        cur = ifa.ifa_next;
+        if ifa.ifa_name.is_null() || ifa.ifa_addr.is_null() {
+            continue;
+        }
+        let Ok(name) = unsafe { CStr::from_ptr(ifa.ifa_name) }.to_str() else {
+            continue;
+        };
+        if name == "lo" {
+            continue;
+        }
+        let family = unsafe { (*ifa.ifa_addr).sa_family as libc::c_int };
+        match family {
+            libc::AF_INET => {
+                let sa = unsafe { &*(ifa.ifa_addr as *const libc::sockaddr_in) };
+                let ip = Ipv4Addr::from(u32::from_be(sa.sin_addr.s_addr));
+                if !ip.is_unspecified() {
+                    let s = ip.to_string();
+                    let entry = map.entry(name.to_owned()).or_default();
+                    if !entry.0.contains(&s) {
+                        entry.0.push(s);
+                    }
+                }
+            }
+            libc::AF_INET6 => {
+                let sa = unsafe { &*(ifa.ifa_addr as *const libc::sockaddr_in6) };
+                let ip = Ipv6Addr::from(sa.sin6_addr.s6_addr);
+                if !ip.is_unspecified() {
+                    let s = ip.to_string();
+                    let entry = map.entry(name.to_owned()).or_default();
+                    if !entry.1.contains(&s) {
+                        entry.1.push(s);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    unsafe { libc::freeifaddrs(addrs) };
+    map
+}
+
+fn read_wifi_link_speeds(iface: &str) -> Option<(u64, u64)> {
+    let out = Command::new("iw")
+        .args(["dev", iface, "link"])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let parse_mbps = |line: &str| -> Option<u64> {
+        let rest = line.split_once(':')?.1.trim();
+        let num = rest.split_whitespace().next()?.parse::<f64>().ok()?;
+        (num.is_finite() && num > 0.0).then(|| (num * 1_000_000.0).round() as u64)
+    };
+    let mut rx = 0u64;
+    let mut tx = 0u64;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("rx bitrate:") {
+            rx = parse_mbps(trimmed).unwrap_or(0);
+        } else if trimmed.starts_with("tx bitrate:") {
+            tx = parse_mbps(trimmed).unwrap_or(0);
+        }
+    }
+    (rx > 0 || tx > 0).then_some((rx, tx))
+}
+
+fn read_all_wifi_speeds() -> HashMap<String, (u64, u64)> {
+    let mut map = HashMap::new();
+    let Ok(entries) = fs::read_dir("/sys/class/net") else {
+        return map;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.join("wireless").exists() || path.join("phy80211").exists() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if let Some(speeds) = read_wifi_link_speeds(&name) {
+                map.insert(name, speeds);
+            }
+        }
+    }
+    map
+}
+
+fn resolve_nic_description(name: &str, sys: &Path) -> String {
+    let dev = sys.join("device");
+    if let (Some(v), Some(d)) = (
+        read_trimmed(&dev.join("vendor")),
+        read_trimmed(&dev.join("device")),
+    ) {
+        let sv = read_trimmed(&dev.join("subsystem_vendor"));
+        let sd = read_trimmed(&dev.join("subsystem_device"));
+        if let Some(known) =
+            super::pci_ids::known_intel_cnvi_wifi(&v, &d, sv.as_deref(), sd.as_deref())
+        {
+            return known.to_owned();
+        }
+        if let Some((vn, dn)) =
+            super::pci_ids::lookup_pci_device_with_subsys(&v, &d, sv.as_deref(), sd.as_deref())
+        {
+            return super::pci_ids::format_pci_label(&vn, &dn);
+        }
+    }
+    if let Ok(real_dev) = fs::canonicalize(&dev)
+        && let Some(parent) = real_dev.parent()
+    {
+        let mfg = read_trimmed(&parent.join("manufacturer"));
+        let prod = read_trimmed(&parent.join("product"));
+        match (mfg, prod) {
+            (Some(m), Some(p)) if !p.is_empty() => {
+                if p.to_ascii_lowercase().starts_with(&m.to_ascii_lowercase()) {
+                    return p;
+                }
+                return format!("{m} {p}");
+            }
+            (_, Some(p)) if !p.is_empty() => return p,
+            _ => {}
+        }
+    }
+    if name.starts_with("tailscale") {
+        return "Tailscale VPN".to_owned();
+    }
+    if name.starts_with("docker") || name.starts_with("br-") {
+        return "Docker Bridge".to_owned();
+    }
+    let uevent = parse_uevent(&dev.join("uevent"));
+    if let Some(driver) = uevent.get("DRIVER").filter(|s| !s.is_empty()) {
+        return format!("{name} ({driver})");
+    }
+    if sys.join("tun_flags").exists() {
+        return "Virtual Adapter".to_owned();
+    }
+    name.to_owned()
+}
+
+fn sample_nics(
+    prev_map: &mut HashMap<String, NicPrev>,
+    infos: &mut HashMap<String, Arc<NicInfo>>,
+    addrs: &HashMap<String, (Vec<String>, Vec<String>)>,
+    wifi_speeds: &HashMap<String, (u64, u64)>,
+    pci_names: &mut HashMap<String, String>,
+    dt_secs: Option<f64>,
+) -> Vec<NicStats> {
+    let Ok(text) = fs::read_to_string("/proc/net/dev") else {
+        return Vec::new();
+    };
+    let mut raw_nics = Vec::new();
+    for line in text.lines().skip(2) {
+        let Some((name_raw, rest)) = line.split_once(':') else {
+            continue;
+        };
+        let name = name_raw.trim();
+        if name == "lo" {
+            continue;
+        }
+        let fields: Vec<&str> = rest.split_whitespace().collect();
+        if fields.len() < 10 {
+            continue;
+        }
+        let rx_bytes = fields[0].parse::<u64>().unwrap_or(0);
+        let tx_bytes = fields[8].parse::<u64>().unwrap_or(0);
+        let sys = Path::new("/sys/class/net").join(name);
+        let is_wifi = sys.join("wireless").exists() || sys.join("phy80211").exists();
+        let has_device = sys.join("device").exists();
+        let kind = if is_wifi {
+            "wifi"
+        } else if !has_device
+            || name.starts_with("vir")
+            || name.starts_with("docker")
+            || name.starts_with("veth")
+            || name.starts_with("br-")
+            || name.starts_with("tun")
+            || name.starts_with("tailscale")
+            || name.starts_with("wg")
+            || name.starts_with("utun")
+            || name.starts_with("zt")
+        {
+            "virtual"
+        } else {
+            "ethernet"
+        };
+        let wired_bps = read_u64(&sys.join("speed"))
+            .filter(|&mbps| mbps > 0 && mbps < 1_000_000)
+            .map(|mbps| mbps.saturating_mul(1_000_000))
+            .unwrap_or(0);
+        let (receive_link_speed, transmit_link_speed, speed_bps) = if wired_bps > 0 {
+            (wired_bps, wired_bps, wired_bps)
+        } else if is_wifi
+            && let Some(&(rx_w, tx_w)) = wifi_speeds.get(name)
+        {
+            (rx_w, tx_w, rx_w.max(tx_w))
+        } else {
+            (0, 0, 0)
+        };
+        raw_nics.push((
+            name.to_owned(),
+            rx_bytes,
+            tx_bytes,
+            kind,
+            receive_link_speed,
+            transmit_link_speed,
+            speed_bps,
+        ));
+    }
+
+    // Sort deterministically before numbering Windows-style friendly names.
+    raw_nics.sort_by_key(|item| {
+        let kind_rank = match item.3 {
+            "ethernet" => 0,
+            "wifi" => 1,
+            _ => 2,
+        };
+        (kind_rank, std::cmp::Reverse(item.6), item.0.clone())
+    });
+
+    let wifi_label = crate::i18n::text("performance.network.kind.wifi");
+    let eth_label = crate::i18n::text("performance.network.kind.ethernet");
+    let mut wifi_idx = 0usize;
+    let mut eth_idx = 0usize;
+
+    let mut out = Vec::with_capacity(raw_nics.len());
+    for (name, rx_bytes, tx_bytes, kind, receive_link_speed, transmit_link_speed, speed_bps) in
+        raw_nics
+    {
+        let sys = Path::new("/sys/class/net").join(&name);
+        let (ipv4, ipv6) = addrs.get(&name).cloned().unwrap_or_default();
+        let description = pci_names
+            .entry(name.clone())
+            .or_insert_with(|| resolve_nic_description(&name, &sys))
+            .clone();
+
+        let friendly_name = match kind {
+            "wifi" => {
+                wifi_idx += 1;
+                if wifi_idx == 1 {
+                    wifi_label.clone()
+                } else {
+                    format!("{wifi_label} {wifi_idx}")
+                }
+            }
+            "ethernet" => {
+                eth_idx += 1;
+                if eth_idx == 1 {
+                    eth_label.clone()
+                } else {
+                    format!("{eth_label} {eth_idx}")
+                }
+            }
+            _ if name.starts_with("tailscale") => "Tailscale".to_owned(),
+            _ if name == "docker0" => "Docker".to_owned(),
+            _ => name.clone(),
+        };
+
+        let info = match infos.get(&name) {
+            Some(existing)
+                if existing.name == friendly_name
+                    && existing.ipv4 == ipv4
+                    && existing.ipv6 == ipv6
+                    && existing.receive_link_speed == receive_link_speed
+                    && existing.transmit_link_speed == transmit_link_speed
+                    && existing.description == description =>
+            {
+                existing.clone()
+            }
+            _ => {
+                let mac = read_trimmed(&sys.join("address")).map(|m| m.to_ascii_uppercase());
+                let info = Arc::new(NicInfo {
+                    id: name.clone(),
+                    name: friendly_name,
+                    description,
+                    kind,
+                    link_speed: speed_bps,
+                    receive_link_speed,
+                    transmit_link_speed,
+                    mac,
+                    ipv4,
+                    ipv6,
+                    ..Default::default()
+                });
+                infos.insert(name.clone(), info.clone());
+                info
+            }
+        };
+
+        let (rx, tx) = match (prev_map.get(&name), dt_secs) {
+            (Some(p), Some(dt)) if dt > 0.05 => (
+                (rx_bytes.saturating_sub(p.rx_bytes) as f64 / dt).round() as u64,
+                (tx_bytes.saturating_sub(p.tx_bytes) as f64 / dt).round() as u64,
+            ),
+            _ => (0, 0),
+        };
+        prev_map.insert(name, NicPrev { rx_bytes, tx_bytes });
+
+        out.push(NicStats { info, rx, tx });
+    }
+    out
+}
+
+fn sample_batteries() -> Vec<BatteryStats> {
+    let Ok(entries) = fs::read_dir("/sys/class/power_supply") else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for entry in entries.flatten() {
+        let dir = entry.path();
+        if read_trimmed(&dir.join("type")).as_deref() != Some("Battery") {
+            continue;
+        }
+        let name = read_trimmed(&dir.join("model_name"))
+            .unwrap_or_else(|| entry.file_name().to_string_lossy().into_owned());
+        let percent = read_u64(&dir.join("capacity"))
+            .map(|v| v.min(100) as f32)
+            .unwrap_or(0.0);
+        let status = read_trimmed(&dir.join("status")).unwrap_or_default();
+        let state = if status.eq_ignore_ascii_case("Charging") {
+            "charging"
+        } else if status.eq_ignore_ascii_case("Discharging") {
+            "discharging"
+        } else if status.eq_ignore_ascii_case("Full") {
+            "full"
+        } else {
+            "idle"
+        };
+        let plugged_in = !status.eq_ignore_ascii_case("Discharging");
+        let full = read_u64(&dir.join("energy_full")).map(|uwh| (uwh / 1000) as u32);
+        let design = read_u64(&dir.join("energy_full_design")).map(|uwh| (uwh / 1000) as u32);
+        let capacity = read_u64(&dir.join("energy_now")).map(|uwh| (uwh / 1000) as u32);
+        let rate_mw = read_u64(&dir.join("power_now")).map(|uw| (uw / 1000) as i32);
+        let signed_rate = rate_mw.map(|mw| {
+            if status.eq_ignore_ascii_case("Discharging") {
+                -mw
+            } else {
+                mw
+            }
+        });
+        out.push(BatteryStats {
+            info: Arc::new(BatteryInfo {
+                id: entry.file_name().to_string_lossy().into_owned(),
+                name,
+                designed_capacity: design,
+                full_capacity: full,
+                ..Default::default()
+            }),
+            percent,
+            capacity,
+            rate: signed_rate,
+            state,
+            plugged_in,
+            ..Default::default()
+        });
+    }
+    out
+}
+
+impl HardwareSource for LinuxHardwareSource {
+    fn sample(&mut self, _busy_gpus: &[u64]) -> Hardware {
+        let now = Instant::now();
+        let dt_io = self
+            .last_io_at
+            .map(|at| now.saturating_duration_since(at).as_secs_f64());
+        self.last_io_at = Some(now);
+
+        let (cpu_mhz, core_mhz) = read_core_mhz(self.cpu_info.logical);
+
+        let dt_rapl = self
+            .rapl_last_at
+            .map(|at| now.saturating_duration_since(at).as_secs_f64());
+        self.rapl_last_at = Some(now);
+        let power = CpuPower {
+            package: self
+                .rapl_pkg
+                .as_mut()
+                .and_then(|d| sample_rapl(d, dt_rapl))
+                .or_else(|| {
+                    self.hwmon_cpu_power_uw
+                        .as_deref()
+                        .and_then(read_u64)
+                        .map(|uw| uw as f32 / 1_000_000.0)
+                }),
+            cores: self
+                .rapl_cores
+                .as_mut()
+                .and_then(|d| sample_rapl(d, dt_rapl)),
+            graphics: self
+                .rapl_uncore
+                .as_mut()
+                .and_then(|d| sample_rapl(d, dt_rapl))
+                .or_else(|| {
+                    self.hwmon_soc_power_uw
+                        .as_deref()
+                        .and_then(read_u64)
+                        .map(|uw| uw as f32 / 1_000_000.0)
+                }),
+            memory: self
+                .rapl_dram
+                .as_mut()
+                .and_then(|d| sample_rapl(d, dt_rapl)),
+        };
+        let psys_watts = self
+            .rapl_psys
+            .as_mut()
+            .and_then(|d| sample_rapl(d, dt_rapl));
+
+        let cpu_temp = self
+            .hwmon_cpu_temp
+            .as_ref()
+            .and_then(|p| read_trimmed(p))
+            .and_then(|s| parse_hwmon_temp_millic(&s));
+        let cpu_crit = self
+            .hwmon_cpu_crit
+            .as_ref()
+            .and_then(|p| read_trimmed(p))
+            .and_then(|s| parse_hwmon_temp_millic(&s));
+
+        let mut core_temperatures = Vec::new();
+        let mut core_sensors = Vec::new();
+        for node in &self.hwmon_core_temps {
+            let Some(celsius) = read_trimmed(&node.path).and_then(|s| parse_hwmon_temp_millic(&s))
+            else {
+                continue;
+            };
+            let mapped = self
+                .hw_core_map
+                .get(&(node.package_id, node.hw_core_id))
+                .or_else(|| self.hw_core_fallback.get(&node.hw_core_id))
+                .copied();
+            if let Some((dense_core, first_cpu)) = mapped {
+                core_temperatures.push(CoreTemperature {
+                    group: 0,
+                    processor: first_cpu,
+                    celsius,
+                });
+                let clock = core_mhz
+                    .get(first_cpu as usize)
+                    .copied()
+                    .filter(|&m| m > 0)
+                    .map(|m| m as f32);
+                core_sensors.push(CpuCoreSensors {
+                    core: dense_core,
+                    group: 0,
+                    processor: first_cpu,
+                    celsius: Some(celsius),
+                    clock_mhz: clock,
+                    distance_to_limit: cpu_crit.map(|c| (c - celsius).max(0.0)),
+                    ..Default::default()
+                });
+            }
+        }
+        core_sensors.sort_by_key(|c| c.core);
+
+        let mut metrics = Vec::new();
+        if let Some(w) = power.cores {
+            metrics.push(CpuMetric {
+                kind: CpuMetricKind::CoresWatts,
+                value: w,
+                source: CpuSensorSource::Msr,
+            });
+        }
+        if let Some(w) = power.graphics {
+            metrics.push(CpuMetric {
+                kind: CpuMetricKind::GraphicsWatts,
+                value: w,
+                source: CpuSensorSource::Msr,
+            });
+        }
+        if let Some(w) = power.memory {
+            metrics.push(CpuMetric {
+                kind: CpuMetricKind::MemoryWatts,
+                value: w,
+                source: CpuSensorSource::Msr,
+            });
+        }
+        if let Some(w) = psys_watts {
+            metrics.push(CpuMetric {
+                kind: CpuMetricKind::PlatformWatts,
+                value: w,
+                source: CpuSensorSource::Msr,
+            });
+        }
+        if let Some(c) = cpu_crit {
+            metrics.push(CpuMetric {
+                kind: CpuMetricKind::ThermalLimitCelsius,
+                value: c,
+                source: CpuSensorSource::Msr,
+            });
+        }
+
+        let board_fans: Vec<CpuFanReading> = self
+            .hwmon_fans
+            .iter()
+            .enumerate()
+            .filter_map(|(i, (label, path))| {
+                let rpm = read_u64(path)? as f32;
+                Some(CpuFanReading {
+                    channel: i as u8,
+                    rpm,
+                    header: Some(label.clone()),
+                })
+            })
+            .collect();
+
+        let cpu_sensors = (cpu_temp.is_some()
+            || !core_temperatures.is_empty()
+            || !board_fans.is_empty()
+            || !metrics.is_empty())
+        .then_some(CpuSensors {
+            state: SensorState::Ready,
+            package_celsius: cpu_temp,
+            core_temperatures,
+            package_watts: power.package,
+            metrics,
+            cores: core_sensors,
+            board_fans,
+            ..Default::default()
+        });
+
+        let mem_temps: Vec<MemoryTemperature> = self
+            .hwmon_mem_temps
+            .iter()
+            .filter_map(|node| {
+                let celsius = read_trimmed(&node.path).and_then(|s| parse_hwmon_temp_millic(&s))?;
+                Some(MemoryTemperature {
+                    address: node.address,
+                    celsius,
+                })
+            })
+            .collect();
+        let memory_sensors = (!mem_temps.is_empty()).then(|| {
+            Arc::new(MemorySensors {
+                timings: Vec::new(),
+                temperatures: mem_temps,
+                timing_state: SensorState::Unsupported,
+                temperature_state: SensorState::Ready,
+            })
+        });
+
+        if self
+            .mounts_at
+            .is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_secs(10))
+        {
+            let disk_names: Vec<String> = list_whole_disks().into_iter().map(|d| d.0).collect();
+            self.cached_mounts = read_disk_mounts(&disk_names);
+            self.mounts_at = Some(now);
+        }
+
+        if self
+            .nic_addrs_at
+            .is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_secs(10))
+        {
+            self.cached_nic_addrs = read_interface_addresses();
+            self.nic_addrs_at = Some(now);
+        }
+
+        if self
+            .wifi_speeds_at
+            .is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_secs(5))
+        {
+            self.cached_wifi_speeds = read_all_wifi_speeds();
+            self.wifi_speeds_at = Some(now);
+        }
+
+        if self
+            .fdinfo_at
+            .is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_secs(2))
+        {
+            let slots: HashSet<String> = self
+                .gpu_cards
+                .iter()
+                .filter_map(|c| c.pci_slot.clone())
+                .collect();
+            self.cached_fdinfo = sample_drm_fdinfo_memory(&slots);
+            self.fdinfo_at = Some(now);
+        }
+
+        let mut hw = Hardware {
+            cpu: self.cpu_info.clone(),
+            cpu_mhz,
+            core_mhz,
+            power,
+            cpu_sensors,
+            memory: self.memory_info.clone(),
+            memory_sensors,
+            disks: sample_disks(
+                &mut self.prev_disks,
+                &mut self.disk_infos,
+                &mut self.disk_hwmons,
+                &self.cached_mounts,
+                dt_io,
+            ),
+            nics: sample_nics(
+                &mut self.prev_nics,
+                &mut self.nic_infos,
+                &self.cached_nic_addrs,
+                &self.cached_wifi_speeds,
+                &mut self.pci_net_names,
+                dt_io,
+            ),
+            gpus: sample_gpus(&mut self.gpu_cards, now, &self.cached_fdinfo),
+            npus: sample_npus(&mut self.npu_devices, now),
+            batteries: sample_batteries(),
+            ..Default::default()
+        };
+        hw.supplement_integrated_gpu();
+        hw
+    }
+
+    fn gpu_node_engine(&self, luid: u64, node: u32) -> Option<usize> {
+        let card = self.gpu_cards.iter().find(|c| c.luid == luid)?;
+        let len = card.info.engines.len();
+        if len == 2 {
+            // Intel xe GT-level layout: ["3D", "Video"]
+            return Some(if node == 3 { 1 } else { 0 });
+        }
+        ((node as usize) < len).then_some(node as usize)
+    }
+
+    fn refresh_gpus(&mut self, _unknown: &HashSet<u64>) {
+        self.gpu_cards = discover_drm_gpus(self.mem_total);
+    }
+
+    fn gpu_adapters(&self) -> GpuAdapters {
+        let mut adapters = GpuAdapters::default();
+        for card in &self.gpu_cards {
+            let layout = if card.info.dedicated_total == 0 {
+                GpuMemoryLayout::Unified
+            } else {
+                GpuMemoryLayout::Discrete
+            };
+            adapters.listed.insert(card.luid, layout);
+        }
+        adapters
+    }
+}
+
+/// Discovers Linux accelerator NPU devices under `/sys/class/accel/accel*`
+/// (e.g. Intel NPU `intel_vpu`, AMD XDNA `amdxdna`).
+fn discover_accel_npus() -> Vec<AccelNpu> {
+    let mut names: Vec<(String, PathBuf)> = Vec::new();
+    if let Ok(entries) = fs::read_dir("/sys/class/accel") {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with("accel") {
+                names.push((name, entry.path()));
+            }
+        }
+    }
+    names.sort_by(|a, b| a.0.cmp(&b.0));
+
+    let mut npus = Vec::new();
+    for (id, accel_path) in names {
+        let dev = accel_path.join("device");
+        let uevent = parse_uevent(&dev.join("uevent"));
+        let driver = uevent.get("DRIVER").cloned().unwrap_or_default();
+        let vendor_hex = read_trimmed(&dev.join("vendor"))
+            .map(|s| s.trim_start_matches("0x").to_ascii_lowercase())
+            .unwrap_or_default();
+        let device_hex = read_trimmed(&dev.join("device"))
+            .map(|s| s.trim_start_matches("0x").to_ascii_lowercase())
+            .unwrap_or_default();
+        let subsys_vendor = read_trimmed(&dev.join("subsystem_vendor"))
+            .map(|s| s.trim_start_matches("0x").to_ascii_lowercase());
+        let subsys_device = read_trimmed(&dev.join("subsystem_device"))
+            .map(|s| s.trim_start_matches("0x").to_ascii_lowercase());
+
+        let pci_name = if !vendor_hex.is_empty() && !device_hex.is_empty() {
+            super::pci_ids::lookup_pci_device_with_subsys(
+                &vendor_hex,
+                &device_hex,
+                subsys_vendor.as_deref(),
+                subsys_device.as_deref(),
+            )
+            .or_else(|| super::pci_ids::lookup_pci_device(&vendor_hex, &device_hex))
+        } else {
+            None
+        };
+
+        let display_name = match pci_name {
+            Some((_vendor, name)) => {
+                if vendor_hex == "8086" && !name.to_ascii_lowercase().contains("intel") {
+                    format!("Intel {name}")
+                } else if vendor_hex == "1022" && !name.to_ascii_lowercase().contains("amd") {
+                    format!("AMD {name}")
+                } else {
+                    name
+                }
+            }
+            None => match driver.as_str() {
+                "intel_vpu" => "Intel AI Boost NPU".to_owned(),
+                "amdxdna" => "AMD XDNA NPU".to_owned(),
+                other if !other.is_empty() => format!("NPU ({other})"),
+                _ => format!("NPU ({id})"),
+            },
+        };
+
+        let busy_us_path = dev.join("npu_busy_time_us");
+        let busy_us_path = busy_us_path.is_file().then_some(busy_us_path);
+        let prev_busy_us = busy_us_path.as_deref().and_then(read_u64);
+        let max_freq_mhz = read_u64(&dev.join("npu_max_frequency_mhz"))
+            .or_else(|| read_u64(&dev.join("max_gclock")))
+            .or_else(|| read_u64(&dev.join("max_hclock")))
+            .and_then(|v| u32::try_from(v).ok())
+            .filter(|&v| v > 0);
+        let pci_slot = uevent
+            .get("PCI_SLOT_NAME")
+            .map(|s| normalize_pci_bus_id(s))
+            .filter(|s| !s.is_empty());
+        let fw_ver = read_trimmed(&dev.join("fw_version")).filter(|s| !s.is_empty());
+        let driver_opt = match (!driver.is_empty(), fw_ver) {
+            (true, Some(fw)) => Some(format!("{driver} (FW {fw})")),
+            (true, None) => Some(driver),
+            (false, Some(fw)) => Some(format!("FW {fw}")),
+            (false, None) => None,
+        };
+        npus.push(AccelNpu {
+            id,
+            name: display_name,
+            dev_path: dev,
+            driver: driver_opt,
+            pci_slot,
+            max_freq_mhz,
+            busy_us_path,
+            prev_busy_us,
+            last_sample_at: Some(Instant::now()),
+        });
+    }
+    npus
+}
+
+fn sample_npus(npus: &mut [AccelNpu], now: Instant) -> Vec<NpuStats> {
+    let mut out = Vec::with_capacity(npus.len());
+    for npu in npus {
+        let util = if let Some(path) = &npu.busy_us_path {
+            let cur = read_u64(path);
+            let pct = match (cur, npu.prev_busy_us, npu.last_sample_at) {
+                (Some(c), Some(p), Some(last)) => {
+                    let dt_us = now.saturating_duration_since(last).as_micros() as f64;
+                    if dt_us >= 1000.0 && c >= p {
+                        let busy_us = (c - p) as f64;
+                        Some(((busy_us / dt_us) * 100.0).clamp(0.0, 100.0) as f32)
+                    } else {
+                        Some(0.0)
+                    }
+                }
+                (Some(_), None, _) => Some(0.0),
+                _ => None,
+            };
+            if cur.is_some() {
+                npu.prev_busy_us = cur;
+                npu.last_sample_at = Some(now);
+            }
+            pct
+        } else {
+            None
+        };
+        let freq_mhz = read_u64(&npu.dev_path.join("npu_current_frequency_mhz"))
+            .or_else(|| read_u64(&npu.dev_path.join("gclock")))
+            .or_else(|| read_u64(&npu.dev_path.join("hclock")))
+            .and_then(|v| u32::try_from(v).ok());
+        let memory_used = read_u64(&npu.dev_path.join("npu_memory_utilization"));
+        let power_state = read_trimmed(&npu.dev_path.join("power_state"))
+            .or_else(|| read_trimmed(&npu.dev_path.join("power_mode")))
+            .filter(|s| !s.is_empty());
+        out.push(NpuStats {
+            id: npu.id.clone(),
+            name: npu.name.clone(),
+            util,
+            freq_mhz,
+            max_freq_mhz: npu.max_freq_mhz,
+            memory_used,
+            driver: npu.driver.clone(),
+            pci_slot: npu.pci_slot.clone(),
+            power_state,
+        });
+    }
+    out
+}
+
+/// Maps `PCI_SLOT_NAME` (e.g. `"0000:00:02.0"`) -> `(luid, is_unified)`.
+pub(crate) fn drm_pci_slot_map() -> HashMap<String, (u64, bool)> {
+    let mut map = HashMap::new();
+    let Ok(entries) = fs::read_dir("/sys/class/drm") else {
+        return map;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let Some(num_str) = name.strip_prefix("card") else {
+            continue;
+        };
+        if num_str.is_empty() || !num_str.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        let Ok(luid) = num_str.parse::<u64>() else {
+            continue;
+        };
+        let dev = entry.path().join("device");
+        let uevent = parse_uevent(&dev.join("uevent"));
+        if let Some(slot) = uevent.get("PCI_SLOT_NAME") {
+            let vram = read_u64(&dev.join("mem_info_vram_total")).unwrap_or(0);
+            map.insert(slot.clone(), (luid, vram == 0));
+        }
+    }
+    map
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_hwmon_millicelsius() {
+        assert_eq!(parse_hwmon_temp_millic("54250\n"), Some(54.25));
+        assert_eq!(parse_hwmon_temp_millic("bad"), None);
+        assert_eq!(parse_hwmon_temp_millic("250000"), None);
+    }
+
+    #[test]
+    fn parses_cpu_list_and_cache_size() {
+        assert_eq!(parse_cpu_list("0-3,8,12-14"), vec![0, 1, 2, 3, 8, 12, 13, 14]);
+        assert_eq!(parse_cache_size("48K"), Some(48 * 1024));
+        assert_eq!(parse_cache_size("18432K"), Some(18432 * 1024));
+        assert_eq!(parse_cache_size("16M"), Some(16 * 1024 * 1024));
+        assert_eq!(parse_cache_size("bad"), None);
+    }
+
+    #[test]
+    fn computes_xe_busy_pct_from_idle_residency() {
+        assert_eq!(idle_residency_busy_pct(1000, 1800, 1000.0), Some(20.0));
+        assert_eq!(idle_residency_busy_pct(1000, 1000, 1000.0), Some(100.0));
+        assert_eq!(idle_residency_busy_pct(1000, 2500, 1000.0), Some(0.0));
+        assert_eq!(idle_residency_busy_pct(2000, 1000, 1000.0), None);
+    }
+
+    #[test]
+    fn parses_drm_fdinfo_memory() {
+        let sample = "\
+pos:\t0
+drm-driver:\txe
+drm-client-id:\t42
+drm-pdev:\t0000:00:02.0
+drm-resident-system:\t512 MiB
+drm-resident-vram:\t128 KiB
+";
+        assert_eq!(
+            parse_drm_fdinfo(sample),
+            Some((
+                "0000:00:02.0".into(),
+                "42".into(),
+                128 * 1024,
+                512 * 1024 * 1024
+            ))
+        );
+    }
+
+    #[test]
+    fn linux_live_hardware_sample() {
+        let mut src = LinuxHardwareSource::new();
+        let _prime = src.sample(&[]);
+        std::thread::sleep(Duration::from_millis(160));
+        let hw = src.sample(&[]);
+        println!(
+            "CPU: {} ({}C/{}T, P={} E={} LP={}), L1={} L2={} L3={}, virt={}, instr={}",
+            hw.cpu.name,
+            hw.cpu.cores,
+            hw.cpu.logical,
+            hw.cpu.performance_cores,
+            hw.cpu.efficiency_cores,
+            hw.cpu.low_power_cores,
+            hw.cpu.l1,
+            hw.cpu.l2,
+            hw.cpu.l3,
+            hw.cpu.virtualization,
+            hw.cpu.instructions.len()
+        );
+        println!(
+            "Power: pkg={:?} cores={:?} gfx={:?} mem={:?}",
+            hw.power.package, hw.power.cores, hw.power.graphics, hw.power.memory
+        );
+        if let Some(s) = &hw.cpu_sensors {
+            println!(
+                "Sensors: pkg={:?}C core_temps={} fans={}",
+                s.package_celsius,
+                s.core_temperatures.len(),
+                s.board_fans.len()
+            );
+        }
+        if let Some(m) = &hw.memory_sensors {
+            println!("Memory temps: {:?}", m.temperatures);
+        }
+        for g in &hw.gpus {
+            println!(
+                "GPU: {} ({}) util={:.1}% engines={:?} clk={:?}/{:?}MHz shared={}/{} power={:?}W drv={:?}",
+                g.info.id,
+                g.info.name,
+                g.util,
+                g.engines,
+                g.clock_mhz,
+                g.clock_max_mhz,
+                g.shared_used,
+                g.info.shared_total,
+                g.board_power,
+                g.info.driver_version
+            );
+        }
+        for d in &hw.disks {
+            println!(
+                "Disk {}: {} {}GB temp={:?}C mounts={:?}",
+                d.info.index,
+                d.info.model,
+                d.info.size / 1_000_000_000,
+                d.temperature,
+                d.info.volumes
+            );
+        }
+        let board = crate::hardware::board_identity();
+        println!(
+            "Memory: installed={}GB kind={:?} speed={:?} slots={}/{} form={:?}",
+            hw.memory.installed / 1_000_000_000,
+            hw.memory.kind,
+            hw.memory.speed,
+            hw.memory.slots_used,
+            hw.memory.slots_total,
+            hw.memory.form_factor
+        );
+        for n in &hw.nics {
+            println!(
+                "NIC: {} ({}) kind={} speed={}bps",
+                n.info.name, n.info.description, n.info.kind, n.info.link_speed
+            );
+        }
+        for npu in &hw.npus {
+            println!(
+                "NPU: {} ({}) util={:?} freq={:?}/{:?}MHz mem={:?} drv={:?} slot={:?} pwr={:?}",
+                npu.id,
+                npu.name,
+                npu.util,
+                npu.freq_mhz,
+                npu.max_freq_mhz,
+                npu.memory_used,
+                npu.driver,
+                npu.pci_slot,
+                npu.power_state
+            );
+        }
+        println!("Board: {:?}", board);
+        assert!(!hw.cpu.name.is_empty());
+        assert!(hw.cpu.l1 > 0 && hw.cpu.l2 > 0 && hw.cpu.l3 > 0);
+        assert_eq!(hw.cpu.threads.len(), hw.cpu.logical as usize);
+        if !hw.gpus.is_empty() {
+            let gpu = &hw.gpus[0];
+            if Path::new("/usr/share/hwdata/pci.ids").is_file() {
+                assert!(!gpu.info.name.contains("0x"), "got raw pci id: {}", gpu.info.name);
+            }
+            if gpu.info.intel_integrated {
+                assert!(gpu.info.shared_total > 0);
+            }
+        }
+    }
+
+    #[test]
+    fn parses_udev_dmi_memory_properties() {
+        let sample = "\
+E:MEMORY_ARRAY_NUM_DEVICES=2
+E:MEMORY_DEVICE_0_SIZE=17179869184
+E:MEMORY_DEVICE_0_TYPE=DDR5
+E:MEMORY_DEVICE_0_FORM_FACTOR=SODIMM
+E:MEMORY_DEVICE_0_SPEED_MTS=5600
+E:MEMORY_DEVICE_0_CONFIGURED_MEMORY_SPEED_MTS=5200
+E:MEMORY_DEVICE_0_LOCATOR=DIMM 0
+E:MEMORY_DEVICE_0_DATA_WIDTH=64
+E:MEMORY_DEVICE_0_TOTAL_WIDTH=64
+E:MEMORY_DEVICE_0_CONFIGURED_VOLTAGE=1.1
+E:MEMORY_DEVICE_0_RANK=1
+E:MEMORY_DEVICE_1_SIZE=17179869184
+E:MEMORY_DEVICE_1_TYPE=DDR5
+E:MEMORY_DEVICE_1_FORM_FACTOR=SODIMM
+E:MEMORY_DEVICE_1_SPEED_MTS=5600
+E:MEMORY_DEVICE_1_CONFIGURED_MEMORY_SPEED_MTS=5200
+E:MEMORY_DEVICE_1_LOCATOR=DIMM 1
+";
+        let mut info = MemoryInfo::default();
+        parse_udev_dmi_memory(sample, &mut info);
+        assert_eq!(info.installed, 34_359_738_368);
+        assert_eq!(info.slots_used, 2);
+        assert_eq!(info.slots_total, 2);
+        assert_eq!(info.kind.as_deref(), Some("DDR5"));
+        assert_eq!(info.form_factor.as_deref(), Some("SODIMM"));
+        assert_eq!(info.speed, Some(5200));
+        assert_eq!(info.slots[0].configured_mv, Some(1100));
+        assert_eq!(info.slots[0].ranks, Some(1));
+    }
+
+    #[test]
+    fn decodes_spd5118_lpcamm2_lpddr5x() {
+        assert_eq!(
+            parse_spd5118_header(&[0x33, 0x10, 0x15, 0x08]),
+            (Some("LPDDR5X"), Some("LPCAMM2"))
+        );
+        assert_eq!(
+            parse_spd5118_header(&[0x33, 0x10, 0x12, 0x03]),
+            (Some("DDR5"), Some("SODIMM"))
+        );
+        assert_eq!(parse_spd5118_header(&[0x33]), (None, None));
+    }
+
+    #[test]
+    fn parses_nvidia_smi_and_amdgpu_dpm_clocks() {
+        assert_eq!(normalize_pci_bus_id("00000000:01:00.0"), "0000:01:00.0");
+        assert_eq!(normalize_pci_bus_id("0000:03:00.0"), "0000:03:00.0");
+
+        let csv = "00000000:01:00.0, NVIDIA GeForce RTX 4080, 565.77, 42, 18, 10, 5, 2048, 16376, 55, 34, 145.5, 320.0, 2505, 3105, 11201, 4, 16\n";
+        let rows = parse_nvidia_smi_csv(csv);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].bus_id, "0000:01:00.0");
+        assert_eq!(rows[0].name, "NVIDIA GeForce RTX 4080");
+        assert_eq!(rows[0].driver_version, "565.77");
+        assert_eq!(rows[0].util, 42.0);
+        assert_eq!(rows[0].mem_util, Some(18.0));
+        assert_eq!(rows[0].enc_util, 10.0);
+        assert_eq!(rows[0].dec_util, 5.0);
+        assert_eq!(rows[0].mem_used, 2048 * 1024 * 1024);
+        assert_eq!(rows[0].mem_total, 16376 * 1024 * 1024);
+        assert_eq!(rows[0].pcie_gen, Some(4));
+        assert_eq!(rows[0].pcie_width, Some(16));
+
+        let dpm = "\
+0: 500Mhz
+1: 1850Mhz *
+2: 2650Mhz
+";
+        assert_eq!(parse_amdgpu_dpm_clocks(dpm), (Some(1850.0), Some(2650.0)));
+    }
+}

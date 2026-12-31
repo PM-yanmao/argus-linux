@@ -1,4 +1,5 @@
-#![windows_subsystem = "windows"]
+#![cfg_attr(windows, windows_subsystem = "windows")]
+#[cfg(windows)]
 fn main() {
     if let Some(code) = argus_service::admin::launcher_mode() {
         std::process::exit(code);
@@ -7,3 +8,5 @@ fn main() {
         argus_service::admin::enabled,
     ));
 }
+#[cfg(not(windows))]
+fn main() {}

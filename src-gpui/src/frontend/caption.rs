@@ -114,7 +114,7 @@ impl Desktop {
         div()
             .flex()
             .h(px(BUTTON_HEIGHT))
-            .child(keep)
+            .when(!cfg!(target_os = "linux"), |d| d.child(keep))
             .children(window_buttons(window, cx))
     }
 }
@@ -150,12 +150,7 @@ fn caption_button(id: &'static str, (hover, press, hover_ink): Colors, cx: &App)
 /// that draws its own title. Their colours are the component library's
 /// caption roles: the secondary fill, and Windows red under a white glyph
 /// for close.
-pub(super) fn window_buttons(window: &Window, cx: &App) -> [Stateful<Div>; 3] {
-    let native = |id, area, glyph: IconName, colors| {
-        caption_button(id, colors, cx)
-            .window_control_area(area)
-            .child(Icon::new(glyph).small())
-    };
+pub(super) fn window_buttons(window: &Window, cx: &App) -> Vec<Stateful<Div>> {
     let theme = cx.theme();
     let close = (theme.danger, theme.danger_active, theme.danger_foreground);
     let (size, glyph) = if window.is_maximized() {
@@ -163,21 +158,49 @@ pub(super) fn window_buttons(window: &Window, cx: &App) -> [Stateful<Div>; 3] {
     } else {
         ("maximize", IconName::WindowMaximize)
     };
-    [
-        native(
-            "minimize",
-            WindowControlArea::Min,
-            IconName::WindowMinimize,
-            plain(cx),
-        ),
-        native(size, WindowControlArea::Max, glyph, plain(cx)),
-        native(
-            "close",
-            WindowControlArea::Close,
-            IconName::WindowClose,
-            close,
-        ),
-    ]
+    #[cfg(target_os = "linux")]
+    {
+        let client_btn = |id, glyph: IconName, colors| {
+            caption_button(id, colors, cx)
+                .child(Icon::new(glyph).small())
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        };
+        vec![
+            client_btn("minimize", IconName::WindowMinimize, plain(cx))
+                .on_click(|_, window, _| window.minimize_window()),
+            client_btn(size, glyph, plain(cx)).on_click(|_, window, _| window.zoom_window()),
+            client_btn("close", IconName::WindowClose, close).on_click(|_, window, cx| {
+                let last = cx.windows().len() <= 1;
+                window.remove_window();
+                if last {
+                    cx.quit();
+                }
+            }),
+        ]
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let native = |id, area, glyph: IconName, colors| {
+            caption_button(id, colors, cx)
+                .window_control_area(area)
+                .child(Icon::new(glyph).small())
+        };
+        vec![
+            native(
+                "minimize",
+                WindowControlArea::Min,
+                IconName::WindowMinimize,
+                plain(cx),
+            ),
+            native(size, WindowControlArea::Max, glyph, plain(cx)),
+            native(
+                "close",
+                WindowControlArea::Close,
+                IconName::WindowClose,
+                close,
+            ),
+        ]
+    }
 }
 
 /// A press on `row` moves the window; it never starts a text selection. A
@@ -185,7 +208,17 @@ pub(super) fn window_buttons(window: &Window, cx: &App) -> [Stateful<Div>; 3] {
 /// swallows its release, so a selection started by it would follow the
 /// pointer afterwards.
 pub(super) fn drags_window(row: Stateful<Div>) -> Stateful<Div> {
-    row.on_mouse_down(MouseButton::Left, |_, _, cx| {
-        GlobalState::suppress_text_selection(cx)
+    row.on_mouse_down(MouseButton::Left, |event, window, cx| {
+        GlobalState::suppress_text_selection(cx);
+        #[cfg(target_os = "linux")]
+        {
+            if event.click_count == 2 {
+                window.zoom_window();
+            } else {
+                window.start_window_move();
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = (event, window);
     })
 }

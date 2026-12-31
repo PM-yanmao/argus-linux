@@ -409,7 +409,7 @@
   "section": {
     "apps": "应用",
     "background": "后台进程",
-    "windows": "Windows 进程",
+    "windows": "系统进程",
     "entries": "{count} 项"
   },
   "user": {
@@ -598,7 +598,7 @@
   "type": {
     "apps": "应用",
     "background": "后台进程",
-    "windows": "Windows 进程"
+    "windows": "系统进程"
   },
   "appMark": {
     "windows": "应用：有 {count} 个任务栏窗口",

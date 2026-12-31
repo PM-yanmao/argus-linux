@@ -56,7 +56,7 @@
   "close": {
     "failed": "Couldn't close the connection {local} → {remote}. {error}",
     "error": {
-      "accessDeniedPrivileged": "Windows denied the operation, even with administrator rights."
+      "accessDeniedPrivileged": "The operating system denied this operation, even with elevated privileges."
     }
   }
 }

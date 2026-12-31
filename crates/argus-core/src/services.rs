@@ -826,10 +826,37 @@ mod native {
 
 #[cfg(windows)]
 pub use native::{ServiceCatalog, remains, sweep_caches};
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 #[derive(Default)]
 pub struct ServiceCatalog;
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+impl ServiceCatalog {
+    pub fn new() -> Self {
+        Self
+    }
+    pub fn invalidate(&self, _name: &str) {}
+    pub fn list(&self) -> Result<Vec<ServiceInfo>, crate::actions::ActionError> {
+        crate::linux::services::list()
+    }
+    pub fn control(
+        &self,
+        name: &str,
+        action: ServiceAction,
+    ) -> Result<(), crate::actions::ActionError> {
+        crate::linux::services::control(name, action)
+    }
+    pub fn set_start_type(
+        &self,
+        name: &str,
+        start_type: StartType,
+    ) -> Result<(), crate::actions::ActionError> {
+        crate::linux::services::set_start_type(name, start_type)
+    }
+}
+#[cfg(not(any(windows, target_os = "linux")))]
+#[derive(Default)]
+pub struct ServiceCatalog;
+#[cfg(not(any(windows, target_os = "linux")))]
 impl ServiceCatalog {
     pub fn new() -> Self {
         Self

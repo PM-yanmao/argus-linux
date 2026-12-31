@@ -296,7 +296,10 @@ impl Desktop {
         // the host finds from the notifications of Windows, which a test
         // instance leaves out.
         if let Some(unseen) = control["desktopUnseen"].as_bool() {
+            #[cfg(windows)]
             gpui_windows::set_desktop_unseen(unseen);
+            #[cfg(not(windows))]
+            let _ = unseen;
         }
         if self.options.fixture.is_some()
             && let Some(restored) = control.get("restored")

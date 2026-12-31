@@ -45,7 +45,7 @@
   },
   "theme": {
     "title": "Theme",
-    "system": "Same as Windows",
+    "system": "Follow system",
     "light": "Light",
     "dark": "Dark",
     "notSaved": "The theme was changed but couldn't be saved; Argus may return to the previous theme the next time it starts. {error}"
@@ -58,8 +58,8 @@
   },
   "startup": {
     "autostart": {
-      "title": "Start when signing in to Windows",
-      "desc": "Starts quietly in the system tray.",
+      "title": "Start automatically on sign-in",
+      "desc": "Starts Argus automatically via XDG autostart.",
       "portableNote": "The portable build writes this executable's path to startup; turn this off before moving or deleting it.",
       "error": "Couldn't change the startup setting: {error}"
     },
@@ -288,7 +288,7 @@
     },
     "ui": {
       "title": "Interface animations",
-      "desc": "Page and dialog transitions, the sliding selection marker, and icon motion. Follows the Windows Animation effects setting by default."
+      "desc": "Page and dialog transitions, the sliding selection marker, and icon motion. Follows the system animation effects setting by default."
     },
     "chart": {
       "title": "Chart animations",
@@ -607,8 +607,8 @@
     }
   },
   "about": {
-    "tagline": "A fast, modern, information-rich Windows task manager.",
-    "admin": "Running as administrator.",
+    "tagline": "A fast, modern, information-rich system monitor and task manager.",
+    "admin": "Running as root.",
     "service": "Running as a standard user. The privileged service is connected and carries out actions that need administrator rights.",
     "standard": "Running as a standard user. Information and actions for some system processes are limited.",
     "whatsNew": "What's new",
@@ -669,7 +669,7 @@
       "copy": "Copy diagnostic information",
       "unknown": "Unknown",
       "version": "Full Argus version",
-      "windows": "Windows version",
+      "windows": "Operating system",
       "build": "Build type",
       "installation": "Installation",
       "installed": "Installed version",
@@ -992,7 +992,7 @@
   },
   "typeGroups": {
     "title": "Group processes by type",
-    "desc": "In the Apps and List views, groups processes into apps, background processes and Windows processes. Automatic mode groups only when sorted by name.",
+    "desc": "In the Apps and List views, groups processes into apps, background processes and system processes. Automatic mode groups only when sorted by name.",
     "auto": "Automatic",
     "on": "Always group",
     "off": "Never group"

@@ -418,7 +418,7 @@
   "section": {
     "apps": "Apps",
     "background": "Background processes",
-    "windows": "Windows processes",
+    "windows": "System processes",
     "entries": {
       "one": "{count} item",
       "other": "{count} items"
@@ -625,7 +625,7 @@
   "type": {
     "apps": "App",
     "background": "Background process",
-    "windows": "Windows process"
+    "windows": "System process"
   },
   "appMark": {
     "windows": {

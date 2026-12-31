@@ -27,7 +27,7 @@
     "start": "Start service",
     "stop": "Stop service",
     "restart": "Restart service",
-    "openConsoleTitle": "Open the Windows Services console"
+    "openConsoleTitle": "Open the system services manager"
   },
   "menu": {
     "startType": "Startup type: {type}"
@@ -60,7 +60,7 @@
   "noMatch": "No matching services",
   "clearFilter": "Clear filters",
   "summary": "{running} of {total} running",
-  "manageHint": "Managing most services requires the privileged service or administrator rights.",
+  "manageHint": "Managing most system services requires administrator (root) privileges.",
   "packaged": {
     "title": "Change startup type in the registry?",
     "body": "Windows denied the startup type change for the packaged service “{name}”. Argus can save “{type}” in the service’s registry key.\n\nThe services list shows when a Windows restart is needed. An app update may restore the previous startup type.",

@@ -7,12 +7,14 @@ use std::sync::{Arc, OnceLock};
 
 static CURRENT: OnceLock<(Arc<Running>, Option<PathBuf>)> = OnceLock::new();
 
+#[cfg(windows)]
 unsafe extern "system" {
     fn SetUnhandledExceptionFilter(
         filter: Option<unsafe extern "system" fn(*const *const u32) -> i32>,
     ) -> *mut std::ffi::c_void;
 }
 
+#[cfg(windows)]
 unsafe extern "system" fn report(pointers: *const *const u32) -> i32 {
     // EXCEPTION_POINTERS starts with the record, and that with the code.
     let code = unsafe { **pointers };
@@ -34,7 +36,10 @@ unsafe extern "system" fn report(pointers: *const *const u32) -> i32 {
 
 /// For a process that runs one target.
 pub(crate) fn watch(running: &Arc<Running>, out: Option<PathBuf>) {
+    #[cfg(windows)]
     if CURRENT.set((running.clone(), out)).is_ok() {
         unsafe { SetUnhandledExceptionFilter(Some(report)) };
     }
+    #[cfg(not(windows))]
+    let _ = (running, out, &CURRENT, shown);
 }

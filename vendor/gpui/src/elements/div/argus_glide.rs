@@ -44,7 +44,12 @@ impl ScrollHandle {
         if to == target {
             return false;
         }
-        smooth_scroll::glide_to(key, current, to);
+        if smooth_scroll::curve() == smooth_scroll::WheelCurve::Immediate {
+            smooth_scroll::cancel(key);
+            *state.offset.borrow_mut() = to;
+        } else {
+            smooth_scroll::glide_to(key, current, to);
+        }
         true
     }
 
@@ -61,7 +66,12 @@ impl ScrollHandle {
         if to == target {
             return false;
         }
-        smooth_scroll::glide_to(key, current, to);
+        if smooth_scroll::curve() == smooth_scroll::WheelCurve::Immediate {
+            smooth_scroll::cancel(key);
+            *state.offset.borrow_mut() = to;
+        } else {
+            smooth_scroll::glide_to(key, current, to);
+        }
         true
     }
 

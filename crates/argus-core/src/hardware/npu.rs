@@ -51,6 +51,18 @@ pub struct NpuStats {
     pub name: String,
     /// Busiest node, 0–100; `None` without a valid rate window or node counters.
     pub util: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub freq_mhz: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_freq_mhz: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_used: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub driver: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pci_slot: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub power_state: Option<String>,
 }
 
 #[cfg(windows)]
@@ -279,6 +291,7 @@ mod ops {
                 id: self.id.clone(),
                 name: self.name.clone(),
                 util,
+                ..Default::default()
             }
         }
     }
@@ -325,7 +338,7 @@ fn adapter_name(bytes: &[u8]) -> String {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests {
     use super::*;
 
@@ -336,6 +349,7 @@ mod tests {
                 id: "42".into(),
                 name: "NPU".into(),
                 util,
+                ..Default::default()
             };
             assert_eq!(
                 serde_json::to_value(stats).unwrap(),

@@ -800,7 +800,7 @@ fn get_size(data: &[u8], at: usize) -> usize {
     usize::from_le_bytes(data[at..at + size_of::<usize>()].try_into().unwrap())
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 pub(super) fn fuzz(status: u8, sense: &[u8]) {
     for sat in [false, true] {
         let _ = std::hint::black_box(scsi_status(status, sense, sat));
@@ -808,7 +808,7 @@ pub(super) fn fuzz(status: u8, sense: &[u8]) {
     let _ = std::hint::black_box((descriptor_registers(sense), fixed_registers(sense)));
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests {
     use super::*;
 
