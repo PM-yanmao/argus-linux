@@ -13,6 +13,26 @@ if [[ ! -x "$BIN" ]]; then
     exit 1
 fi
 
+CARGO_VERSION="$(python3 - "$ROOT/Cargo.toml" <<'PY'
+import re, sys
+text = open(sys.argv[1], encoding="utf-8").read()
+m = re.search(r'\[workspace\.package\][^[]*?\n\s*version\s*=\s*"([^"]+)"', text)
+if not m:
+    raise SystemExit("Could not find [workspace.package] version in Cargo.toml")
+print(m.group(1))
+PY
+)"
+spec_version="$(awk '/^Version:/ {print $2; exit}' "$SPEC")"
+if [[ "$spec_version" != "$CARGO_VERSION" ]]; then
+    echo "Version mismatch: Cargo.toml=$CARGO_VERSION, argus.spec=$spec_version" >&2
+    exit 1
+fi
+revision="$(awk '/^Release:/ {print int($2); exit}' "$SPEC")"
+if [[ -z "$revision" || "$revision" -le 0 ]]; then
+    echo "Invalid Release revision in argus.spec: $revision" >&2
+    exit 1
+fi
+
 rm -rf "$TOPDIR"
 mkdir -p "$TOPDIR"/{BUILD,BUILDROOT,RPMS,SOURCES,SPECS,SRPMS,tmp} "$DIST"
 

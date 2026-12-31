@@ -11,17 +11,27 @@ if [[ ! -x "$BIN" ]]; then
     exit 1
 fi
 
-VERSION="${ARGUS_APPIMAGE_VERSION:-$(python3 - "$ROOT/Cargo.toml" <<'PY'
+CARGO_VERSION="$(python3 - "$ROOT/Cargo.toml" <<'PY'
 import re, sys
 text = open(sys.argv[1], encoding="utf-8").read()
-m = re.search(r'^\s*version\s*=\s*"([^"]+)"', text, re.M)
+m = re.search(r'\[workspace\.package\][^[]*?\n\s*version\s*=\s*"([^"]+)"', text)
 if not m:
-    raise SystemExit("Could not find version in Cargo.toml")
+    raise SystemExit("Could not find [workspace.package] version in Cargo.toml")
 print(m.group(1))
 PY
-)}"
+)"
+VERSION="${ARGUS_APPIMAGE_VERSION:-$CARGO_VERSION}"
 if [[ -z "${ARGUS_APPIMAGE_VERSION:-}" ]]; then
-    revision="$(awk '/^Release:/ {print int($2)}' "$ROOT/packaging/linux/argus.spec")"
+    spec_version="$(awk '/^Version:/ {print $2; exit}' "$ROOT/packaging/linux/argus.spec")"
+    if [[ "$spec_version" != "$CARGO_VERSION" ]]; then
+        echo "Version mismatch: Cargo.toml=$CARGO_VERSION, argus.spec=$spec_version" >&2
+        exit 1
+    fi
+    revision="$(awk '/^Release:/ {print int($2); exit}' "$ROOT/packaging/linux/argus.spec")"
+    if [[ -z "$revision" || "$revision" -le 0 ]]; then
+        echo "Invalid Release revision in argus.spec: $revision" >&2
+        exit 1
+    fi
     VERSION="$VERSION-$revision"
 fi
 ARCH="${ARCH:-$(uname -m)}"

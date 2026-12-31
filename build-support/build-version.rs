@@ -1,11 +1,12 @@
-//! The version a build shows. A release build (its commit tagged
-//! `v<version>`) shows the package version alone; any other build adds
-//! SemVer build metadata naming its commit: `0.3.4+583.g4c638d7`, the number
-//! of commits up to it and its abbreviated hash. Build metadata takes no part
-//! in version precedence, so a test build still compares as the release it
-//! follows: comparisons (updates, the privileged service, the first start of
-//! a version) keep the package version. `ARGUS_BUILD_METADATA` sets the
-//! metadata instead; empty leaves it out.
+//! The version a build shows. On Linux, `-linux.<release>` from
+//! `packaging/linux/argus.spec` is appended to the package version. A release
+//! build (its commit tagged `v<base_version>`) shows that base version alone;
+//! any other build adds SemVer build metadata naming its commit:
+//! `0.3.4+583.g4c638d7`, the number of commits up to it and its abbreviated
+//! hash. Build metadata takes no part in version precedence, so a test build
+//! still compares as the release it follows: comparisons (updates, the
+//! privileged service, the first start of a version) keep the package version.
+//! `ARGUS_BUILD_METADATA` sets the metadata instead; empty leaves it out.
 use std::{
     env,
     path::{Path, PathBuf},
@@ -13,16 +14,57 @@ use std::{
 };
 
 pub struct BuildVersion {
-    /// `0.3.4`, or `0.3.4+583.g4c638d7`.
+    /// `0.3.4`, `0.10.1-linux.6`, or `0.3.4+583.g4c638d7`.
     pub full: String,
     /// The number of commits, for the last part of the numeric file version
     /// (0 for a release build).
     pub build: u16,
 }
 
+fn parse_rpm_release(spec: &str) -> Option<&str> {
+    let line = spec
+        .lines()
+        .map(str::trim)
+        .find(|line| line.starts_with("Release:"))?;
+    let rest = line.strip_prefix("Release:")?.trim_start();
+    let end = rest.bytes().take_while(|b| b.is_ascii_digit()).count();
+    let digits = &rest[..end];
+    if !digits.is_empty() && digits.parse::<u32>().is_ok_and(|n| n > 0) {
+        Some(digits)
+    } else {
+        None
+    }
+}
+
+fn linux_base_version(version: &str, manifest_dir: &Path) -> String {
+    let Some(spec) = manifest_dir
+        .parent()
+        .map(|root| root.join("packaging/linux/argus.spec"))
+    else {
+        return version.to_owned();
+    };
+    if !spec.is_file() {
+        return version.to_owned();
+    }
+    println!("cargo:rerun-if-changed={}", spec.display());
+    match std::fs::read_to_string(&spec)
+        .ok()
+        .as_deref()
+        .and_then(parse_rpm_release)
+    {
+        Some(rev) => format!("{version}-linux.{rev}"),
+        None => version.to_owned(),
+    }
+}
+
 pub fn detect() -> BuildVersion {
     let version = env::var("CARGO_PKG_VERSION").unwrap();
     let dir = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap());
+    let base_version = if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux") {
+        linux_base_version(&version, &dir)
+    } else {
+        version
+    };
     let git = |args: &[&str]| {
         Command::new("git")
             .args(args)
@@ -52,7 +94,7 @@ pub fn detect() -> BuildVersion {
         Ok(metadata) => Some(metadata.trim().to_owned()).filter(|m| !m.is_empty()),
         Err(_) => {
             let release = git(&["tag", "--points-at", "HEAD"])
-                .is_some_and(|tags| tags.lines().any(|tag| tag == format!("v{version}")));
+                .is_some_and(|tags| tags.lines().any(|tag| tag == format!("v{base_version}")));
             match (release, count, git(&["rev-parse", "--short=7", "HEAD"])) {
                 (false, Some(count), Some(hash)) => Some(format!("{count}.g{hash}")),
                 _ => None,
@@ -68,8 +110,8 @@ pub fn detect() -> BuildVersion {
     }
     BuildVersion {
         full: match &metadata {
-            Some(metadata) => format!("{version}+{metadata}"),
-            None => version,
+            Some(metadata) => format!("{base_version}+{metadata}"),
+            None => base_version,
         },
         build: metadata
             .and(count)

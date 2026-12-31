@@ -23,14 +23,24 @@ impl BuildKind {
     }
 }
 
+fn is_linux_stable_version(display_version: &str) -> bool {
+    let Some((base, revision)) = display_version.split_once("-linux.") else {
+        return false;
+    };
+    !base.is_empty()
+        && !base.contains(['-', '+'])
+        && !revision.is_empty()
+        && revision.bytes().all(|b| b.is_ascii_digit())
+}
+
 /// The installed artifact's identity is independent of its update feed.
 pub fn build_kind(display_version: &str, development: bool) -> BuildKind {
     if development {
         BuildKind::Development
-    } else if display_version.contains(['-', '+']) {
-        BuildKind::Test
-    } else {
+    } else if !display_version.contains(['-', '+']) || is_linux_stable_version(display_version) {
         BuildKind::Stable
+    } else {
+        BuildKind::Test
     }
 }
 
@@ -89,10 +99,16 @@ mod tests {
     fn build_identity_distinguishes_profiles_and_non_release_versions() {
         use super::{BuildKind, build_kind};
         assert_eq!(build_kind("0.4.0", false), BuildKind::Stable);
+        assert_eq!(build_kind("0.10.1-linux.6", false), BuildKind::Stable);
+        assert_eq!(build_kind("0.10.1-linux.6", true), BuildKind::Development);
         for version in [
             "0.4.0+672.g1234567",
             "0.4.1-beta.2",
             "0.4.1-rc.1+673.g7654321",
+            "0.10.1-linux.6+42.g1234567",
+            "0.10.1-beta.1-linux.1",
+            "0.10.1-linux.",
+            "0.10.1-linux.rc1",
         ] {
             assert_eq!(build_kind(version, false), BuildKind::Test);
             assert_eq!(build_kind(version, true), BuildKind::Development);
