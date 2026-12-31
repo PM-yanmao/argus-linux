@@ -16,7 +16,8 @@
 
 本项目是 [Ray-lea/Argus](https://github.com/Ray-lea/Argus)（`v0.10.1`）的社区 **Linux 移植版本**，完整保留了原版的原生 GPUI 界面与交互体验，并将数据采集、系统集成、权限提升与打包方式适配到了 Linux 桌面环境（Wayland / X11）。
 
-> **声明 / Notice**：本项目为非官方社区移植版本，原版版权归 [Ray-lea](https://github.com/Ray-lea) 及 Argus 贡献者所有。本项目遵循与上游一致的 **[AGPL-3.0-or-later](LICENSE)** 协议开源分发。
+> **声明 / Notice**：本项目为非官方社区移植版本，原版版权归 [Ray-lea](https://github.com/Ray-lea) 及 Argus 贡献者所有。本项目遵循与上游一致的 **[AGPL-3.0-or-later](LICENSE)** 协议开源分发。  
+> Linux 移植相关的问题与反馈请在[本仓库 Issues](https://github.com/PM-yanmao/argus-linux/issues) 提交，请勿向上游仓库 `Ray-lea/Argus` 反馈。
 
 ---
 
@@ -102,6 +103,7 @@ This is an unofficial Linux port of **[Ray-lea/Argus](https://github.com/Ray-lea
 - Prebuilt `.rpm` (Fedora) and `.deb` (Debian/Ubuntu) packages are automatically built and attached to [Releases](https://github.com/PM-yanmao/argus-linux/releases).
 - Package and binary name: **`argus-taskmanager`** (to avoid conflicting with Fedora's existing `argus` package).
 - Licensed under **[AGPL-3.0-or-later](LICENSE)**.
+- Please report Linux-port issues and feedback to [this repository's Issues](https://github.com/PM-yanmao/argus-linux/issues), not upstream `Ray-lea/Argus`.
 
 ---
 
