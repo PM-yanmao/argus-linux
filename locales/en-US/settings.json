@@ -615,6 +615,12 @@
     "quit": "Exit Argus",
     "support": "Project and support",
     "links": {
+      "linux": {
+        "upstream": "Upstream website",
+        "notice": "Unofficial Linux port of Ray-lea/Argus maintained by PM-yanmao. Report Linux issues at PM-yanmao/argus-linux.",
+        "download": "Download Linux builds from the PM-yanmao/argus-linux Releases page.",
+        "notes": "Linux release notes"
+      },
       "website": {
         "title": "Argus website",
         "download": "Download",

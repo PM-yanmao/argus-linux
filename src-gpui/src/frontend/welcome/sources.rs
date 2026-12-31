@@ -28,7 +28,11 @@ impl Desktop {
     pub(super) fn onboarding_sources(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = self.nav.palette;
         let homepage = text(argus_app::config::manifest(), "homepage");
-        let (intro, lead) = marked(&label("onboarding.welcome.intro"));
+        let (intro, lead) = marked(&label(if cfg!(target_os = "linux") {
+            "settings.about.links.linux.notice"
+        } else {
+            "onboarding.welcome.intro"
+        }));
         let lead = lead.map(|range| {
             (
                 range,
@@ -82,10 +86,11 @@ impl Desktop {
                         div()
                             .text_size(theme::font(12.))
                             .text_color(p.muted)
-                            .child(tr!(
-                                "onboarding.welcome.only",
-                                site = widgets::shown_address(homepage)
-                            )),
+                            .child(if cfg!(target_os = "linux") {
+                                label("settings.about.links.linux.download")
+                            } else {
+                                tr!("onboarding.welcome.only", site = widgets::shown_address(homepage))
+                            }),
                     ),
             )
             .into_any_element()
@@ -103,7 +108,11 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let p = self.nav.palette;
-        let title = label(&format!("settings.about.links.{id}.title"));
+        let title = if cfg!(target_os = "linux") && id == "website" {
+            label("settings.about.links.linux.upstream")
+        } else {
+            label(&format!("settings.about.links.{id}.title"))
+        };
         let lifted = theme::mix(p.layer, tone, 0.12);
         // Muted where the link is drawn in ink, as on the About page.
         let address = if tone == p.ink {

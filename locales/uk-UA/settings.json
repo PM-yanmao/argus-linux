@@ -633,6 +633,12 @@
     "quit": "Вийти з Argus",
     "support": "Проєкт і підтримка",
     "links": {
+      "linux": {
+        "upstream": "Оригінальний сайт",
+        "notice": "Неофіційний порт Ray-lea/Argus для Linux, який підтримує PM-yanmao. Повідомляйте про проблеми в Linux на GitHub у PM-yanmao/argus-linux.",
+        "download": "Завантажуйте збірки для Linux зі сторінки Releases репозиторію PM-yanmao/argus-linux.",
+        "notes": "Примітки до випуску Linux"
+      },
       "website": {
         "title": "Вебсайт Argus",
         "download": "Завантажити",

@@ -2,6 +2,12 @@
 
 [简体中文](../CONTRIBUTING.md) · [繁體中文](CONTRIBUTING.zh-TW.md) · [English](CONTRIBUTING.en.md) · [Español](CONTRIBUTING.es.md) · [Deutsch](CONTRIBUTING.de.md) · [日本語](CONTRIBUTING.ja.md) · [한국어](CONTRIBUTING.ko.md) · **Français** · [Русский](CONTRIBUTING.ru.md) · [Türkçe](CONTRIBUTING.tr.md) · [Português (Brasil)](CONTRIBUTING.pt-BR.md)
 
+> **Linux** · Portage Linux non officiel de Ray-lea/Argus maintenu par PM-yanmao. Signalez les problèmes Linux sur GitHub dans PM-yanmao/argus-linux. [Issues](https://github.com/PM-yanmao/argus-linux/issues) · [Linux #611](https://github.com/Ray-lea/Argus/discussions/611) · [Linux support](../CONTRIBUTING.md)
+
+---
+
+**Ray-lea/Argus · Windows**
+
 Merci de l’intérêt porté à Argus. Consulter cette page avant d’ouvrir un ticket (issue) ou une pull request.
 
 ## Signaler un problème

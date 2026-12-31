@@ -435,7 +435,11 @@ impl Desktop {
         let link = self
             .btn_small(
                 "release-website",
-                label("updates.dialog.website"),
+                label(if cfg!(target_os = "linux") {
+                    "settings.about.links.linux.notes"
+                } else {
+                    "updates.dialog.website"
+                }),
                 Some("ExternalIcon"),
                 Tone::Ghost,
             )

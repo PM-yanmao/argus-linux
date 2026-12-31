@@ -2,6 +2,12 @@
 
 [简体中文](../CONTRIBUTING.md) · **繁體中文** · [English](CONTRIBUTING.en.md) · [Español](CONTRIBUTING.es.md) · [Deutsch](CONTRIBUTING.de.md) · [日本語](CONTRIBUTING.ja.md) · [한국어](CONTRIBUTING.ko.md) · [Français](CONTRIBUTING.fr.md) · [Русский](CONTRIBUTING.ru.md) · [Türkçe](CONTRIBUTING.tr.md) · [Português (Brasil)](CONTRIBUTING.pt-BR.md)
 
+> **Linux** · 這是由 PM-yanmao 維護的 Ray-lea/Argus 非官方 Linux 移植版。Linux 問題請回報至 PM-yanmao/argus-linux。 [Issues](https://github.com/PM-yanmao/argus-linux/issues) · [Linux #611](https://github.com/Ray-lea/Argus/discussions/611) · [Linux support](../CONTRIBUTING.md)
+
+---
+
+**Ray-lea/Argus · Windows**
+
 感謝關注 Argus。提交問題與提取要求之前，請先閱讀本頁。
 
 ## 回報問題

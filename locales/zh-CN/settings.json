@@ -588,6 +588,12 @@
     "quit": "退出 Argus",
     "support": "项目与支持",
     "links": {
+      "linux": {
+        "upstream": "上游官网",
+        "notice": "这是 Ray-lea/Argus 的非官方 Linux 移植版，由 PM-yanmao 维护。Linux 问题请在 PM-yanmao/argus-linux 提交。",
+        "download": "请从 PM-yanmao/argus-linux 的发行版页面下载 Linux 安装包。",
+        "notes": "Linux 发行说明"
+      },
       "website": {
         "title": "Argus 官网",
         "download": "下载",

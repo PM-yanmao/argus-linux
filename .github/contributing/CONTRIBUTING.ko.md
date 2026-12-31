@@ -2,6 +2,12 @@
 
 [简体中文](../CONTRIBUTING.md) · [繁體中文](CONTRIBUTING.zh-TW.md) · [English](CONTRIBUTING.en.md) · [Español](CONTRIBUTING.es.md) · [Deutsch](CONTRIBUTING.de.md) · [日本語](CONTRIBUTING.ja.md) · **한국어** · [Français](CONTRIBUTING.fr.md) · [Русский](CONTRIBUTING.ru.md) · [Türkçe](CONTRIBUTING.tr.md) · [Português (Brasil)](CONTRIBUTING.pt-BR.md)
 
+> **Linux** · PM-yanmao가 유지 관리하는 Ray-lea/Argus의 비공식 Linux 포트입니다. Linux 문제는 GitHub의 PM-yanmao/argus-linux에 보고하세요. [Issues](https://github.com/PM-yanmao/argus-linux/issues) · [Linux #611](https://github.com/Ray-lea/Argus/discussions/611) · [Linux support](../CONTRIBUTING.md)
+
+---
+
+**Ray-lea/Argus · Windows**
+
 Argus에 관심을 가져 주셔서 감사합니다. Issue나 Pull Request를 제출하기 전에 이 문서를 먼저 읽어 주세요.
 
 ## 문제 제보

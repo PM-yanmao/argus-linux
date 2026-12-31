@@ -651,6 +651,12 @@
     "quit": "الخروج من Argus",
     "support": "المشروع والدعم",
     "links": {
+      "linux": {
+        "upstream": "الموقع الأصلي",
+        "notice": "إصدار Linux غير رسمي من Ray-lea/Argus بصيانة PM-yanmao. أبلغ عن مشكلات Linux على GitHub في PM-yanmao/argus-linux.",
+        "download": "نزّل إصدارات Linux من صفحة الإصدارات في PM-yanmao/argus-linux.",
+        "notes": "ملاحظات إصدار Linux"
+      },
       "website": {
         "title": "موقع Argus",
         "download": "التنزيل",

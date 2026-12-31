@@ -1,5 +1,15 @@
 # 安全策略
 
+## Linux 移植版 / Linux port
+
+本仓库由 PM-yanmao 独立维护。请勿在公开 Issue 中披露漏洞详情、敏感日志或漏洞复现步骤。若本仓库的 Security 页面提供 “Report a vulnerability”，请使用该入口。否则请先联系维护者确认私密渠道。下列上游渠道仅用于影响 Ray-lea/Argus 的问题。
+
+For Linux port issues, use this repository’s private reporting option if available, or ask PM-yanmao for a private channel before sharing details. Do not post sensitive information publicly. The contacts below are for upstream Argus only.
+
+---
+
+# 上游 Windows 版安全策略
+
 ## 支持的版本
 
 安全修复只发布在最新的稳定版本中。测试版通道的预发布版本会同步收到修复，旧版本不再单独更新。

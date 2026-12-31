@@ -6,9 +6,9 @@ body:
   - type: markdown
     attributes:
       value: |
-        提交前请搜索已有的 Issue。每份建议只写一个需求。功能失效或显示异常请使用“缺陷报告”；使用问题请在讨论区提问。可使用中文或英文。
+        提交前请搜索已有的 Issue。每份建议只写一个需求。功能失效或显示异常请使用“缺陷报告”；Linux 移植交流请前往[讨论区 #611](https://github.com/Ray-lea/Argus/discussions/611)。可使用中文或英文。
 
-        Search the existing issues first. Write one request in each issue. For a broken feature or a display problem, use "Bug report". Ask usage questions in Discussions. Write in Chinese or English.
+        Search the existing issues first. Write one request in each issue. For a broken feature or a display problem, use "Bug report". Discuss Linux ports in [Discussion #611](https://github.com/Ray-lea/Argus/discussions/611). Write in Chinese or English.
   - type: textarea
     id: problem
     attributes:

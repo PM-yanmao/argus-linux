@@ -624,6 +624,12 @@
     "quit": "Salir de Argus",
     "support": "Proyecto y soporte",
     "links": {
+      "linux": {
+        "upstream": "Sitio web original",
+        "notice": "Port no oficial para Linux de Ray-lea/Argus mantenido por PM-yanmao. Informa de problemas de Linux en GitHub en PM-yanmao/argus-linux.",
+        "download": "Descarga compilaciones para Linux desde la página de Releases de PM-yanmao/argus-linux.",
+        "notes": "Notas de la versión de Linux"
+      },
       "website": {
         "title": "Sitio web de Argus",
         "download": "Descargar",

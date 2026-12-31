@@ -1,6 +1,7 @@
 //! About: the app and this build (its version, permissions and the notes of
 //! what it changed), then where to find help. A page of its own in the
 //! navigation, after Settings.
+#[cfg(not(target_os = "linux"))]
 mod community;
 mod update_check;
 
@@ -284,7 +285,11 @@ impl Desktop {
                 div()
                     .mt(px(4.))
                     .text_size(theme::font(13.))
-                    .child(label("settings.about.tagline")),
+                    .child(label(if cfg!(target_os = "linux") {
+                        "settings.about.links.linux.notice"
+                    } else {
+                        "settings.about.tagline"
+                    })),
             )
             .child(line(label(if self.held.info.elevated {
                 "settings.about.admin"
@@ -316,6 +321,12 @@ impl Desktop {
                         Tone::Plain,
                     )
                     .on_click(cx.listener(|this, _, window, cx| {
+                        #[cfg(target_os = "linux")]
+                        this.request(
+                            crate::app_command::AppCommand::OpenProjectPage { page: "changelog".into() },
+                            None, crate::app_command::RequestMeta::default(), window, cx,
+                        );
+                        #[cfg(not(target_os = "linux"))]
                         this.open_dialog("whatsnew", json!({}), window, cx)
                     })),
                 )
@@ -378,6 +389,7 @@ impl Desktop {
         if self.kernel_sensors_supported() {
             cards.push(self.support_card(cx).element);
         }
+        #[cfg(not(target_os = "linux"))]
         cards.push(self.community_links(content, window, cx));
         #[cfg(not(target_os = "linux"))]
         if self.portable() {
@@ -539,7 +551,11 @@ impl Desktop {
     ) -> AnyElement {
         use super::super::shift::{Anchor, live};
         let p = self.nav.palette;
-        let title = label(&format!("settings.about.links.{id}.title"));
+        let title = if cfg!(target_os = "linux") && id == "website" {
+            label("settings.about.links.linux.upstream")
+        } else {
+            label(&format!("settings.about.links.{id}.title"))
+        };
         let fill = theme::mix(p.layer, tone, 0.06);
         let lifted = theme::mix(p.layer, tone, 0.12);
         let link = theme::mix(tone, p.ink, 0.25);

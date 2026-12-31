@@ -624,6 +624,12 @@
     "quit": "צא מ-Argus",
     "support": "פרויקט ותמיכה",
     "links": {
+      "linux": {
+        "upstream": "אתר המקור",
+        "notice": "הסבה לא רשמית ל-Linux של Ray-lea/Argus המתוחזקת על ידי PM-yanmao. דווח על בעיות Linux ב-GitHub במאגר PM-yanmao/argus-linux.",
+        "download": "הורד גרסאות Linux מדף ה-Releases של PM-yanmao/argus-linux.",
+        "notes": "הערות גרסה ל-Linux"
+      },
       "website": {
         "title": "אתר Argus",
         "download": "הורדה",

@@ -315,7 +315,7 @@ pub fn parse_udev_dmi_memory(text: &str, info: &mut MemoryInfo) {
                 info.kind = Some(kind.to_owned());
             }
             if info.form_factor.is_none()
-                && let Some(ff) = props.get("FORM_FACTOR").map(|s| s.trim()).filter(|s| !s.is_empty())
+                && let Some(ff) = props.get("FORM_FACTOR").map(|s| s.trim()).filter(|s| valid_form_factor(s))
             {
                 let norm = if ff.eq_ignore_ascii_case("Row of Chips")
                     || ff.eq_ignore_ascii_case("Chip")
@@ -414,6 +414,25 @@ fn read_spd5118_eeproms() -> (Option<String>, Option<String>, u32) {
     (kind, form, count)
 }
 
+fn valid_form_factor(value: &str) -> bool {
+    !matches!(value.trim().to_ascii_lowercase().as_str(),
+        "" | "<out of spec>" | "out of spec" | "unknown" | "other" | "unspecified")
+}
+
+fn merge_memory_form(info: &mut MemoryInfo, spd_form: Option<String>) {
+    info.form_factor = info.form_factor.take().filter(|f| valid_form_factor(f));
+    if let Some(sf) = spd_form
+        && info.form_factor.as_deref().is_none_or(|f| matches!(f, "CAMM" | "onboard"))
+    {
+        info.form_factor = Some(sf);
+    }
+    if matches!(info.form_factor.as_deref(), Some("CAMM" | "CAMM2"))
+        && info.kind.as_deref().is_some_and(|k| k.starts_with("LPDDR"))
+    {
+        info.form_factor = Some("LPCAMM2".to_owned());
+    }
+}
+
 fn read_memory_info(mem_total: u64, has_spd5118: bool) -> MemoryInfo {
     let mut info = MemoryInfo::default();
     if let Ok(bytes) = fs::read("/sys/firmware/dmi/tables/DMI") {
@@ -438,19 +457,7 @@ fn read_memory_info(mem_total: u64, has_spd5118: bool) -> MemoryInfo {
     {
         info.kind = Some(sk);
     }
-    if let Some(sf) = spd_form
-        && info
-            .form_factor
-            .as_deref()
-            .is_none_or(|f| matches!(f, "CAMM" | "Unknown" | "Other" | "onboard"))
-    {
-        info.form_factor = Some(sf);
-    }
-    if info.form_factor.as_deref() == Some("CAMM")
-        && info.kind.as_deref().is_some_and(|k| k.starts_with("LPDDR"))
-    {
-        info.form_factor = Some("LPCAMM2".to_owned());
-    }
+    merge_memory_form(&mut info, spd_form);
     if info.slots_total == 0 && spd_count > 0 {
         info.slots_used = spd_count;
         info.slots_total = spd_count;
@@ -3369,6 +3376,23 @@ drm-resident-vram:\t128 KiB
                 assert!(gpu.info.shared_total > 0);
             }
         }
+    }
+
+    #[test]
+    fn invalid_dmi_form_does_not_hide_lpcamm2_or_imply_one() {
+        let mut info = MemoryInfo::default();
+        let dmi = "E:MEMORY_ARRAY_NUM_DEVICES=1\nE:MEMORY_DEVICE_0_SIZE=4294967296\nE:MEMORY_DEVICE_0_TYPE=LPDDR5\nE:MEMORY_DEVICE_0_FORM_FACTOR=<OUT OF SPEC>\n";
+        parse_udev_dmi_memory(dmi, &mut info);
+        assert_eq!(info.kind.as_deref(), Some("LPDDR5"));
+        assert_eq!(info.form_factor, None);
+        merge_memory_form(&mut info, None);
+        assert_eq!(info.form_factor, None);
+        let (_, form) = parse_spd5118_header(&[0x33, 0x10, 0x15, 0x08]);
+        merge_memory_form(&mut info, form.map(str::to_owned));
+        assert_eq!(info.form_factor.as_deref(), Some("LPCAMM2"));
+        info.form_factor = Some("SODIMM".into());
+        merge_memory_form(&mut info, form.map(str::to_owned));
+        assert_eq!(info.form_factor.as_deref(), Some("SODIMM"));
     }
 
     #[test]

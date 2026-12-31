@@ -566,6 +566,12 @@
     "quit": "結束 Argus",
     "support": "專案與支援",
     "links": {
+      "linux": {
+        "upstream": "上游官網",
+        "notice": "這是由 PM-yanmao 維護的 Ray-lea/Argus 非官方 Linux 移植版。Linux 問題請回報至 PM-yanmao/argus-linux。",
+        "download": "請從 PM-yanmao/argus-linux 的發行頁面下載 Linux 安裝套件。",
+        "notes": "Linux 發行說明"
+      },
       "website": {
         "title": "Argus 官網",
         "download": "下載",

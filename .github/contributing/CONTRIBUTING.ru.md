@@ -2,6 +2,12 @@
 
 [简体中文](../CONTRIBUTING.md) · [繁體中文](CONTRIBUTING.zh-TW.md) · [English](CONTRIBUTING.en.md) · [Español](CONTRIBUTING.es.md) · [Deutsch](CONTRIBUTING.de.md) · [日本語](CONTRIBUTING.ja.md) · [한국어](CONTRIBUTING.ko.md) · [Français](CONTRIBUTING.fr.md) · **Русский** · [Türkçe](CONTRIBUTING.tr.md) · [Português (Brasil)](CONTRIBUTING.pt-BR.md)
 
+> **Linux** · Неофициальный порт Ray-lea/Argus для Linux, поддерживаемый PM-yanmao. Сообщайте о проблемах в Linux на GitHub в PM-yanmao/argus-linux. [Issues](https://github.com/PM-yanmao/argus-linux/issues) · [Linux #611](https://github.com/Ray-lea/Argus/discussions/611) · [Linux support](../CONTRIBUTING.md)
+
+---
+
+**Ray-lea/Argus · Windows**
+
 Спасибо за интерес к Argus. Перед созданием issue или pull request ознакомьтесь с этим руководством.
 
 ## Сообщения о проблемах

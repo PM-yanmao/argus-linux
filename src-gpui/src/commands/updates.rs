@@ -86,11 +86,20 @@ pub fn open_repository() -> Result<(), String> {
 /// Opens the website's download page in the interface language: where a
 /// portable copy is sent for the installer.
 pub fn open_download_page() -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    return open_latest_release();
+    #[cfg(not(target_os = "linux"))]
     app_commands::open_download_page(&HostShellPort(None))
 }
 
 /// Opens one of the project's pages named by `argus_app::commands::project_page`.
 pub fn open_project_page(page: String) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    {
+        let url = updater::project_url(&page).ok_or_else(|| format!("unknown project page {page}"))?;
+        crate::shell::open_url(&url)
+    }
+    #[cfg(not(target_os = "linux"))]
     app_commands::open_project_page(&HostShellPort(None), updater::REPO, page)
 }
 
@@ -113,11 +122,17 @@ pub fn open_latest_release() -> Result<(), String> {
 
 /// Opens the group invitation in the default browser, which hands it to QQ.
 pub fn open_community() -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    return open_project_page("discussions".into());
+    #[cfg(not(target_os = "linux"))]
     app_commands::open_community(&HostShellPort(None))
 }
 
 /// Opens the Telegram channel in the default browser, which offers to hand it
 /// to Telegram.
 pub fn open_channel() -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    return open_project_page("discussions".into());
+    #[cfg(not(target_os = "linux"))]
     app_commands::open_channel(&HostShellPort(None))
 }

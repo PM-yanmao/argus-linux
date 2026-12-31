@@ -588,6 +588,12 @@
     "quit": "Argus 종료",
     "support": "프로젝트 및 지원",
     "links": {
+      "linux": {
+        "upstream": "원본 웹사이트",
+        "notice": "PM-yanmao가 유지 관리하는 Ray-lea/Argus의 비공식 Linux 포트입니다. Linux 문제는 GitHub의 PM-yanmao/argus-linux에 보고하세요.",
+        "download": "PM-yanmao/argus-linux Releases 페이지에서 Linux 빌드를 다운로드하세요.",
+        "notes": "Linux 릴리스 노트"
+      },
       "website": {
         "title": "Argus 공식 웹 사이트",
         "download": "다운로드",

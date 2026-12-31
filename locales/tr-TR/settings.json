@@ -615,6 +615,12 @@
     "quit": "Argus'tan çık",
     "support": "Proje ve destek",
     "links": {
+      "linux": {
+        "upstream": "Kaynak web sitesi",
+        "notice": "PM-yanmao tarafından sürdürülen resmi olmayan Ray-lea/Argus Linux portu. Linux sorunlarını GitHub üzerinde PM-yanmao/argus-linux deposunda bildirin.",
+        "download": "Linux derlemelerini PM-yanmao/argus-linux Releases sayfasından indirin.",
+        "notes": "Linux sürüm notları"
+      },
       "website": {
         "title": "Argus web sitesi",
         "download": "İndir",

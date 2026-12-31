@@ -4,14 +4,14 @@
 
 感谢关注 Argus。提交问题和拉取请求之前，请先阅读本页。
 
-## 报告问题
+## Linux 版反馈 / Linux support
 
-- Issue 模板分为缺陷报告、读数异常、硬件适配、功能建议和翻译问题；使用问题请在[讨论区](https://github.com/Ray-lea/Argus/discussions/categories/q-a)提问。每个 Issue 只写一个问题或需求。
-- 提交功能建议前，请先查阅[不在计划内的需求](/docs/not-planned.md)。
-- 缺陷报告和读数异常需要诊断信息。在**关于**页单击**复制诊断信息**后粘贴，内容包括版本、运行状态、硬件与显示设置。Argus 无法启动时，请填写 Argus 完整版本、Windows 版本和安装方式。
-- 缺陷报告和读数异常必须附上诊断日志，未提供日志的 Issue 将直接关闭。诊断日志位于**关于 → 打开日志文件夹**；无法启动时，可在文件资源管理器地址栏输入 `%LOCALAPPDATA%\dev.argus.taskmanager\logs\diagnostics`。附上涵盖问题时间的日志，注明发生时间和时区。整机冻结或蓝屏请使用已有记录，不要为填写表单再次触发。
-- Argus 提示硬件尚未适配时，请使用硬件适配模板：在**关于 → 硬件适配**单击**查看**，再单击**复制报告**后粘贴，无需附日志。报告的内容与后续流程见[硬件适配](/docs/guide/hardware-support.md)，自行编写适配代码前请阅读[适配新硬件](/docs/development/hardware-support.md)。
-- 安全漏洞请勿公开提交，按[安全策略](/.github/SECURITY.md)私下报告。
+- 缺陷、读数异常和功能建议请提交至[本仓库 Issues](https://github.com/PM-yanmao/argus-linux/issues)。请写明版本、安装方式、发行版、内核、桌面环境和 Wayland 或 X11。可在「关于」页复制诊断信息和打开日志文件夹，提交前请遮盖个人信息。
+- Linux 移植交流见[上游讨论 #611](https://github.com/Ray-lea/Argus/discussions/611)。请勿将本移植版特有的问题提交到上游 Issues。
+- 安全问题请先阅读[安全策略](SECURITY.md)，不要公开披露。
+- Report Linux bugs and requests in [this repository](https://github.com/PM-yanmao/argus-linux/issues). Include your distro, kernel, desktop, display protocol and package version. Redact private information before uploading logs.
+
+以下内容及其他语言的贡献说明沿用上游指南，涉及 Windows 的开发与发布步骤仅适用于上游。
 
 ## 贡献翻译
 

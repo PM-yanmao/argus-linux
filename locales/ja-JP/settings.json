@@ -596,6 +596,12 @@
     "quit": "Argus を終了",
     "support": "プロジェクトとサポート",
     "links": {
+      "linux": {
+        "upstream": "開発元サイト",
+        "notice": "PM-yanmao が保守する Ray-lea/Argus の非公式 Linux 移植版です。Linux 固有の問題は GitHub の PM-yanmao/argus-linux で報告してください。",
+        "download": "Linux ビルドは PM-yanmao/argus-linux の Releases ページからダウンロードしてください。",
+        "notes": "Linux リリースノート"
+      },
       "website": {
         "title": "Argus ウェブサイト",
         "download": "ダウンロード",
