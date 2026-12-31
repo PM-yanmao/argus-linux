@@ -2,7 +2,7 @@
 
 Name:           argus-taskmanager
 Version:        0.10.1
-Release:        5%{?dist}
+Release:        6%{?dist}
 Summary:        Native system monitor and task manager
 License:        AGPL-3.0-or-later
 URL:            https://github.com/PM-yanmao/argus-linux
@@ -54,6 +54,10 @@ fi
 %{_datadir}/icons/hicolor/256x256/apps/dev.argus.taskmanager.png
 
 %changelog
+* Thu Dec 31 2026 PM-yanmao <48381226+PM-yanmao@users.noreply.github.com> - 0.10.1-6
+- Aggregate Intel i915 GPU utilization from DRM fdinfo, skip runtime-suspended
+  GPUs, cache systemd service queries, and embed the Linux release version.
+
 * Thu Dec 31 2026 PM-yanmao <48381226+PM-yanmao@users.noreply.github.com> - 0.10.1-1
 - Initial Fedora RPM package with Intel/AMD/NVIDIA support, NPU telemetry,
   XDG process icons, native tray, and pkexec/sudo privilege support.

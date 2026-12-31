@@ -60,11 +60,47 @@ jobs:
         run: |
           cargo test -p argus-core --lib linux
           cargo test -p argus-view-logic --lib
+          cargo test -p argus-app --test build_kind
 
       - name: Build release binary
+        env:
+          RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || (startsWith(github.ref, 'refs/tags/v') && github.ref_name || '') }}
         run: |
           test "$(uname -m)" = "${{ matrix.arch }}"
+          cargo_ver="$(python3 - Cargo.toml <<'PY'
+          import re, sys
+          text = open(sys.argv[1], encoding="utf-8").read()
+          m = re.search(r'\[workspace\.package\][^[]*?\n\s*version\s*=\s*"([^"]+)"', text)
+          if not m:
+              raise SystemExit("Could not find [workspace.package] version in Cargo.toml")
+          print(m.group(1))
+          PY
+          )"
+          spec_ver="$(awk '/^Version:/ {print $2; exit}' packaging/linux/argus.spec)"
+          spec_rel="$(awk '/^Release:/ {print int($2); exit}' packaging/linux/argus.spec)"
+          test "$spec_ver" = "$cargo_ver"
+          test -n "$spec_rel" && test "$spec_rel" -gt 0
+          expected_build="${cargo_ver}-linux.${spec_rel}"
+          if [ -n "$RELEASE_TAG" ]; then
+            test "$RELEASE_TAG" = "v${expected_build}"
+            export ARGUS_BUILD_METADATA=""
+          fi
           cargo build --locked --release --bin argus
+          build_info="$(./target/release/argus --argus-build-info)"
+          echo "$build_info"
+          BUILD_INFO="$build_info" CARGO_VER="$cargo_ver" EXPECTED_BUILD="$expected_build" RELEASE_TAG="$RELEASE_TAG" python3 - <<'PY'
+          import json, os
+          info = json.loads(os.environ["BUILD_INFO"])
+          cargo_ver = os.environ["CARGO_VER"]
+          expected = os.environ["EXPECTED_BUILD"]
+          release_tag = os.environ["RELEASE_TAG"]
+          assert info["version"] == cargo_ver, f"unexpected version: {info}"
+          if release_tag:
+              assert info["build"] == expected, f"unexpected build: {info}"
+              assert info["buildKind"] == "stable", f"unexpected buildKind: {info}"
+          else:
+              assert info["build"].startswith(expected), f"unexpected build: {info}"
+          PY
           # Verify the native loader and non-GUI entry point, without touching any process.
           result=0
           ./target/release/argus --argus-process-action || result=$?
@@ -135,9 +171,44 @@ jobs:
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
 
       - name: Build release binary
+        env:
+          RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || (startsWith(github.ref, 'refs/tags/v') && github.ref_name || '') }}
         run: |
           test "$(uname -m)" = "${{ matrix.arch }}"
+          cargo_ver="$(python3 - Cargo.toml <<'PY'
+          import re, sys
+          text = open(sys.argv[1], encoding="utf-8").read()
+          m = re.search(r'\[workspace\.package\][^[]*?\n\s*version\s*=\s*"([^"]+)"', text)
+          if not m:
+              raise SystemExit("Could not find [workspace.package] version in Cargo.toml")
+          print(m.group(1))
+          PY
+          )"
+          spec_ver="$(awk '/^Version:/ {print $2; exit}' packaging/linux/argus.spec)"
+          spec_rel="$(awk '/^Release:/ {print int($2); exit}' packaging/linux/argus.spec)"
+          test "$spec_ver" = "$cargo_ver"
+          test -n "$spec_rel" && test "$spec_rel" -gt 0
+          expected_build="${cargo_ver}-linux.${spec_rel}"
+          if [ -n "$RELEASE_TAG" ]; then
+            test "$RELEASE_TAG" = "v${expected_build}"
+            export ARGUS_BUILD_METADATA=""
+          fi
           cargo build --locked --release --bin argus
+          build_info="$(./target/release/argus --argus-build-info)"
+          echo "$build_info"
+          BUILD_INFO="$build_info" CARGO_VER="$cargo_ver" EXPECTED_BUILD="$expected_build" RELEASE_TAG="$RELEASE_TAG" python3 - <<'PY'
+          import json, os
+          info = json.loads(os.environ["BUILD_INFO"])
+          cargo_ver = os.environ["CARGO_VER"]
+          expected = os.environ["EXPECTED_BUILD"]
+          release_tag = os.environ["RELEASE_TAG"]
+          assert info["version"] == cargo_ver, f"unexpected version: {info}"
+          if release_tag:
+              assert info["build"] == expected, f"unexpected build: {info}"
+              assert info["buildKind"] == "stable", f"unexpected buildKind: {info}"
+          else:
+              assert info["build"].startswith(expected), f"unexpected build: {info}"
+          PY
           # Verify the native loader and non-GUI entry point, without touching any process.
           result=0
           ./target/release/argus --argus-process-action || result=$?
@@ -185,10 +256,12 @@ jobs:
           Choose amd64/x86_64 for Intel and AMD PCs, or arm64/aarch64 for 64-bit ARM Linux.
           ARM64 packages are built and tested on native CI runners. Physical ARM desktop and GPU testing is pending.
 
-          ### v0.10.1-linux.5
+          ### v0.10.1-linux.6
 
-          - 修复 LPCAMM2 SPD 识别问题（固件显示 `OUT OF SPEC`）。 / Fix LPCAMM2 SPD recognition (firmware shows `OUT OF SPEC`).
-          - 移除上游群联系方式，明确标注为非官方 Linux 移植。 / Remove upstream group contact info and clarify this is an unofficial Linux port.
+          - 通过 DRM `fdinfo` 聚合计算 Intel `i915` GPU 的 3D / Copy / Video 引擎利用率。 / Aggregate Intel `i915` GPU 3D, Copy, and Video utilization from DRM `fdinfo`.
+          - 跳过处于 `runtime-suspended` 状态的休眠 GPU 采样（避免唤醒独显），并缓存 `systemd` 服务与 unit file 查询（致谢 [mevinuu08/argus-linux](https://github.com/mevinuu08/argus-linux/tree/linux)）。 / Skip runtime-suspended GPUs during sampling and cache `systemd` service queries (inspired by [mevinuu08/argus-linux](https://github.com/mevinuu08/argus-linux/tree/linux)).
+          - 统一应用内版本号显示为 `0.10.1-linux.6`（稳定版构建标识），并与打包版本同步校验。 / Embed `0.10.1-linux.6` (`Stable`) consistently in the app UI, logs, and `--argus-build-info`.
+          - 同时包含 LPCAMM2 SPD 识别修复（固件显示 `OUT OF SPEC`）与非官方 Linux 移植说明。 / Also includes LPCAMM2 SPD recognition fix and unofficial Linux port attribution updates.
           - [Linux 问题反馈 / Report an issue](https://github.com/PM-yanmao/argus-linux/issues) · [上游讨论 / Discussion #611](https://github.com/Ray-lea/Argus/discussions/611)
           - 提供 x86_64 与 ARM64 的 DEB、RPM、AppImage。ARM64 已通过原生 CI 测试，尚未验证实体桌面。
 
