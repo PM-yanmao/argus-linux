@@ -19,9 +19,9 @@ pub(super) fn battery_state(state: &str) -> String {
 
 fn chemistry(code: &str) -> String {
     let id = match code.to_uppercase().as_str() {
-        "LION" | "LI-I" => "liIon",
-        "LIP" | "LIPO" => "liPoly",
-        "PBAC" => "leadAcid",
+        "LION" | "LI-I" | "LI-ION" => "liIon",
+        "LIP" | "LIPO" | "LI-POLY" => "liPoly",
+        "PBAC" | "LEAD ACID" => "leadAcid",
         "NICD" => "niCd",
         "NIMH" => "niMh",
         "RAM" => "alkaline",

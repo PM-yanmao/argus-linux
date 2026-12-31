@@ -489,6 +489,10 @@ fn read_u64(path: &Path) -> Option<u64> {
     read_trimmed(path)?.parse().ok()
 }
 
+fn read_i64(path: &Path) -> Option<i64> {
+    read_trimmed(path)?.parse().ok()
+}
+
 fn kernel_release_short() -> String {
     let raw = read_trimmed(Path::new("/proc/sys/kernel/osrelease")).unwrap_or_default();
     raw.split('-').next().unwrap_or(&raw).to_owned()
@@ -2756,60 +2760,258 @@ fn sample_nics(
     out
 }
 
-fn sample_batteries() -> Vec<BatteryStats> {
-    let Ok(entries) = fs::read_dir("/sys/class/power_supply") else {
+const MAX_BATTERY_REMAINING_SECS: u64 = 7 * 24 * 3600;
+const MIN_ESTIMATE_DISCHARGE_MW: u64 = 500;
+
+fn normalize_battery_chemistry(raw: &str) -> String {
+    let trimmed = raw.trim();
+    match trimmed.to_ascii_lowercase().as_str() {
+        "li-ion" | "lion" => "LION".to_owned(),
+        "li-poly" | "lipo" | "lip" => "LiP".to_owned(),
+        "nimh" => "NiMH".to_owned(),
+        "nicd" => "NiCd".to_owned(),
+        "pbac" | "lead acid" => "PbAc".to_owned(),
+        "unknown" | "" => String::new(),
+        _ => trimmed.to_owned(),
+    }
+}
+
+fn read_battery_temp_c(dir: &Path) -> Option<f32> {
+    let valid = |c: f32| (c.is_finite() && c > 0.0 && c < 100.0).then_some(c);
+    if let Some(c) = read_i64(&dir.join("temp")).and_then(|t| valid(t as f32 / 10.0)) {
+        return Some(c);
+    }
+    let mut hwmons: Vec<(String, PathBuf)> = fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let path = entry.path();
+            (name.starts_with("hwmon") && path.is_dir()).then_some((name, path))
+        })
+        .collect();
+    hwmons.sort_by(|a, b| a.0.cmp(&b.0));
+    for (_, hwmon) in hwmons {
+        if let Some(c) =
+            read_i64(&hwmon.join("temp1_input")).and_then(|mc| valid(mc as f32 / 1000.0))
+        {
+            return Some(c);
+        }
+    }
+    None
+}
+
+fn read_battery_manufactured(dir: &Path) -> Option<String> {
+    let y = read_u64(&dir.join("manufacture_year"))?;
+    let m = read_u64(&dir.join("manufacture_month"))?;
+    let d = read_u64(&dir.join("manufacture_day"))?;
+    if (1990..=2100).contains(&y) && (1..=12).contains(&m) && (1..=31).contains(&d) {
+        Some(format!("{y:04}-{m:02}-{d:02}"))
+    } else {
+        None
+    }
+}
+
+fn charge_uah_to_mwh(uah: u64, voltage_uv: u64) -> Option<u32> {
+    if voltage_uv == 0 {
+        return None;
+    }
+    u32::try_from((u128::from(uah) * u128::from(voltage_uv)) / 1_000_000_000).ok()
+}
+
+pub(crate) fn sample_batteries_in(root: &Path) -> Vec<BatteryStats> {
+    let Ok(read) = fs::read_dir(root) else {
         return Vec::new();
     };
+    let mut entries: Vec<(String, PathBuf)> = read
+        .flatten()
+        .map(|entry| (entry.file_name().to_string_lossy().into_owned(), entry.path()))
+        .collect();
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+
+    let is_device = |dir: &Path| {
+        read_trimmed(&dir.join("scope")).is_some_and(|s| s.eq_ignore_ascii_case("Device"))
+    };
+
+    let mut saw_external = false;
+    let mut external_any_online = false;
+    for (_, dir) in &entries {
+        if is_device(dir) {
+            continue;
+        }
+        let Some(kind) = read_trimmed(&dir.join("type")) else {
+            continue;
+        };
+        if (kind.eq_ignore_ascii_case("Mains")
+            || kind.len() >= 3 && kind[..3].eq_ignore_ascii_case("USB"))
+            && let Some(online) = read_u64(&dir.join("online"))
+        {
+            saw_external = true;
+            external_any_online |= online > 0;
+        }
+    }
+    let external_online = saw_external.then_some(external_any_online);
+
     let mut out = Vec::new();
-    for entry in entries.flatten() {
-        let dir = entry.path();
+    for (id, dir) in entries {
         if read_trimmed(&dir.join("type")).as_deref() != Some("Battery") {
             continue;
         }
-        let name = read_trimmed(&dir.join("model_name"))
-            .unwrap_or_else(|| entry.file_name().to_string_lossy().into_owned());
+        if is_device(&dir) || read_trimmed(&dir.join("present")).as_deref() == Some("0") {
+            continue;
+        }
+
+        let name = read_trimmed(&dir.join("model_name")).unwrap_or_else(|| id.clone());
+        let manufacturer = read_trimmed(&dir.join("manufacturer")).unwrap_or_default();
+        let serial = read_trimmed(&dir.join("serial_number")).unwrap_or_default();
+        let chemistry = normalize_battery_chemistry(
+            read_trimmed(&dir.join("technology")).as_deref().unwrap_or(""),
+        );
+        let cycle_count = read_i64(&dir.join("cycle_count"))
+            .and_then(|v| (v > 0).then_some(v as u32));
+        let manufactured = read_battery_manufactured(&dir);
+
+        let voltage_now_uv = read_u64(&dir.join("voltage_now")).filter(|v| *v > 0);
+        let voltage_design_uv = read_u64(&dir.join("voltage_min_design")).filter(|v| *v > 0);
+        let voltage = voltage_now_uv
+            .map(|uv| (uv / 1000) as u32)
+            .filter(|mv| *mv > 0);
+        let nominal_voltage_uv = voltage_design_uv.or(voltage_now_uv);
+        let live_voltage_uv = voltage_now_uv.or(voltage_design_uv);
+
+        let energy_now_uwh = read_u64(&dir.join("energy_now"));
+        let energy_full_uwh = read_u64(&dir.join("energy_full")).filter(|v| *v > 0);
+        let energy_design_uwh = read_u64(&dir.join("energy_full_design")).filter(|v| *v > 0);
+
+        let charge_now_uah = read_u64(&dir.join("charge_now"));
+        let charge_full_uah = read_u64(&dir.join("charge_full")).filter(|v| *v > 0);
+        let charge_design_uah = read_u64(&dir.join("charge_full_design")).filter(|v| *v > 0);
+
+        let capacity = energy_now_uwh
+            .and_then(|v| u32::try_from(v / 1000).ok())
+            .or_else(|| {
+                charge_now_uah
+                    .zip(nominal_voltage_uv)
+                    .and_then(|(q, v)| charge_uah_to_mwh(q, v))
+            });
+        let full_capacity = energy_full_uwh
+            .and_then(|v| u32::try_from(v / 1000).ok())
+            .or_else(|| {
+                charge_full_uah
+                    .zip(nominal_voltage_uv)
+                    .and_then(|(q, v)| charge_uah_to_mwh(q, v))
+            })
+            .filter(|v| *v > 0);
+        let designed_capacity = energy_design_uwh
+            .and_then(|v| u32::try_from(v / 1000).ok())
+            .or_else(|| {
+                charge_design_uah
+                    .zip(nominal_voltage_uv)
+                    .and_then(|(q, v)| charge_uah_to_mwh(q, v))
+            })
+            .filter(|v| *v > 0);
+
         let percent = read_u64(&dir.join("capacity"))
             .map(|v| v.min(100) as f32)
-            .unwrap_or(0.0);
+            .or_else(|| {
+                energy_now_uwh
+                    .zip(energy_full_uwh)
+                    .map(|(n, f)| (n as f64 / f as f64 * 100.0) as f32)
+            })
+            .or_else(|| {
+                charge_now_uah
+                    .zip(charge_full_uah)
+                    .map(|(n, f)| (n as f64 / f as f64 * 100.0) as f32)
+            })
+            .unwrap_or(0.0)
+            .clamp(0.0, 100.0);
+
         let status = read_trimmed(&dir.join("status")).unwrap_or_default();
+        let plugged_in =
+            if status.eq_ignore_ascii_case("Charging") || status.eq_ignore_ascii_case("Full") {
+                true
+            } else if status.eq_ignore_ascii_case("Discharging") {
+                external_online.unwrap_or(false)
+            } else {
+                external_online.unwrap_or(true)
+            };
         let state = if status.eq_ignore_ascii_case("Charging") {
             "charging"
         } else if status.eq_ignore_ascii_case("Discharging") {
             "discharging"
-        } else if status.eq_ignore_ascii_case("Full") {
+        } else if status.eq_ignore_ascii_case("Full") || (plugged_in && percent >= 99.5) {
             "full"
         } else {
             "idle"
         };
-        let plugged_in = !status.eq_ignore_ascii_case("Discharging");
-        let full = read_u64(&dir.join("energy_full")).map(|uwh| (uwh / 1000) as u32);
-        let design = read_u64(&dir.join("energy_full_design")).map(|uwh| (uwh / 1000) as u32);
-        let capacity = read_u64(&dir.join("energy_now")).map(|uwh| (uwh / 1000) as u32);
-        let rate_mw = read_u64(&dir.join("power_now")).map(|uw| (uw / 1000) as i32);
-        let signed_rate = rate_mw.map(|mw| {
-            if status.eq_ignore_ascii_case("Discharging") {
-                -mw
-            } else {
-                mw
-            }
-        });
+
+        let rate_mw = read_i64(&dir.join("power_now"))
+            .and_then(|uw| i32::try_from(uw.unsigned_abs() / 1000).ok())
+            .or_else(|| {
+                read_i64(&dir.join("current_now"))
+                    .zip(live_voltage_uv)
+                    .and_then(|(ua, uv)| {
+                        i32::try_from(
+                            (u128::from(ua.unsigned_abs()) * u128::from(uv)) / 1_000_000_000,
+                        )
+                        .ok()
+                    })
+            });
+        let signed_rate = rate_mw.map(|mw| if state == "discharging" { -mw } else { mw });
+
+        let remaining = if state == "discharging" {
+            read_u64(&dir.join("time_to_empty_now"))
+                .filter(|s| (1..=MAX_BATTERY_REMAINING_SECS).contains(s))
+                .map(|s| s as u32)
+                .or_else(|| {
+                    if plugged_in {
+                        return None;
+                    }
+                    let (cap, mw) = capacity.zip(rate_mw)?;
+                    if cap == 0 || (mw as u64) < MIN_ESTIMATE_DISCHARGE_MW {
+                        return None;
+                    }
+                    let secs = u64::from(cap) * 3600 / (mw as u64);
+                    (1..=MAX_BATTERY_REMAINING_SECS)
+                        .contains(&secs)
+                        .then_some(secs as u32)
+                })
+        } else {
+            None
+        };
+
+        let temperature = read_battery_temp_c(&dir);
+        let critical = read_trimmed(&dir.join("capacity_level"))
+            .is_some_and(|l| l.eq_ignore_ascii_case("Critical"));
+
         out.push(BatteryStats {
             info: Arc::new(BatteryInfo {
-                id: entry.file_name().to_string_lossy().into_owned(),
+                id,
                 name,
-                designed_capacity: design,
-                full_capacity: full,
-                ..Default::default()
+                manufacturer,
+                serial,
+                chemistry,
+                designed_capacity,
+                full_capacity,
+                cycle_count,
+                manufactured,
             }),
             percent,
             capacity,
             rate: signed_rate,
+            voltage,
             state,
             plugged_in,
-            ..Default::default()
+            critical,
+            remaining,
+            temperature,
         });
     }
     out
+}
+
+fn sample_batteries() -> Vec<BatteryStats> {
+    sample_batteries_in(Path::new("/sys/class/power_supply"))
 }
 
 impl HardwareSource for LinuxHardwareSource {
@@ -3645,5 +3847,159 @@ E:MEMORY_DEVICE_1_LOCATOR=DIMM 1
         assert_eq!(arr[1], 0.0);
         assert_eq!(arr[2], 0.0);
         assert!((arr[3] - 100.0).abs() < 0.01);
+    }
+
+    fn write_sysfs(dir: &Path, entries: &[(&str, &str)]) {
+        fs::create_dir_all(dir).unwrap();
+        for (name, value) in entries {
+            let path = dir.join(name);
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent).unwrap();
+            }
+            fs::write(path, value).unwrap();
+        }
+    }
+
+    #[test]
+    fn samples_full_energy_battery_metadata_and_telemetry() {
+        let base = std::env::temp_dir().join(format!("argus-bat-energy-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        write_sysfs(&base.join("ADP1"), &[("type", "Mains\n"), ("online", "0\n")]);
+        write_sysfs(
+            &base.join("BAT0"),
+            &[
+                ("type", "Battery\n"),
+                ("present", "1\n"),
+                ("manufacturer", "Contoso\n"),
+                ("model_name", "BAT-MOD-1\n"),
+                ("serial_number", "SN0001\n"),
+                ("technology", "Li-ion\n"),
+                ("cycle_count", "42\n"),
+                ("voltage_now", "16480000\n"),
+                ("energy_full_design", "80000000\n"),
+                ("energy_full", "76000000\n"),
+                ("energy_now", "38000000\n"),
+                ("power_now", "19000000\n"),
+                ("capacity", "50\n"),
+                ("status", "Discharging\n"),
+                ("capacity_level", "Normal\n"),
+                ("temp", "315\n"),
+            ],
+        );
+
+        let bats = sample_batteries_in(&base);
+        let _ = fs::remove_dir_all(&base);
+        assert_eq!(bats.len(), 1);
+        let bat = &bats[0];
+        assert_eq!(bat.info.id, "BAT0");
+        assert_eq!(bat.info.manufacturer, "Contoso");
+        assert_eq!(bat.info.name, "BAT-MOD-1");
+        assert_eq!(bat.info.serial, "SN0001");
+        assert_eq!(bat.info.chemistry, "LION");
+        assert_eq!(bat.info.cycle_count, Some(42));
+        assert_eq!(bat.voltage, Some(16480));
+        assert_eq!(bat.info.designed_capacity, Some(80000));
+        assert_eq!(bat.info.full_capacity, Some(76000));
+        assert_eq!(bat.capacity, Some(38000));
+        assert_eq!(bat.rate, Some(-19000));
+        assert_eq!(bat.state, "discharging");
+        assert!(!bat.plugged_in);
+        assert!(!bat.critical);
+        assert_eq!(bat.remaining, Some(7200));
+        assert_eq!(bat.temperature, Some(31.5));
+    }
+
+    #[test]
+    fn converts_charge_and_signed_current_battery_when_energy_absent() {
+        let base = std::env::temp_dir().join(format!("argus-bat-charge-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        write_sysfs(
+            &base.join("BAT0"),
+            &[
+                ("type", "Battery\n"),
+                ("present", "1\n"),
+                ("charge_full_design", "5000000\n"),
+                ("charge_full", "4800000\n"),
+                ("charge_now", "2400000\n"),
+                ("current_now", "-1000000\n"),
+                ("voltage_min_design", "15000000\n"),
+                ("voltage_now", "16000000\n"),
+                ("status", "Discharging\n"),
+                ("technology", "Li-poly\n"),
+                ("capacity_level", "Critical\n"),
+                ("hwmon0/temp1_input", "29500\n"),
+            ],
+        );
+
+        let bats = sample_batteries_in(&base);
+        let _ = fs::remove_dir_all(&base);
+        assert_eq!(bats.len(), 1);
+        let bat = &bats[0];
+        assert_eq!(bat.info.designed_capacity, Some(75000));
+        assert_eq!(bat.info.full_capacity, Some(72000));
+        assert_eq!(bat.capacity, Some(36000));
+        assert_eq!(bat.percent, 50.0);
+        assert_eq!(bat.rate, Some(-16000));
+        assert_eq!(bat.voltage, Some(16000));
+        assert_eq!(bat.info.chemistry, "LiP");
+        assert!(bat.critical);
+        assert_eq!(bat.temperature, Some(29.5));
+        assert_eq!(bat.remaining, Some(8100));
+    }
+
+    #[test]
+    fn filters_device_and_absent_batteries_sorts_and_guards_trickle_remaining() {
+        let base = std::env::temp_dir().join(format!("argus-bat-filter-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        write_sysfs(&base.join("ADP1"), &[("type", "Mains\n"), ("online", "1\n")]);
+        write_sysfs(
+            &base.join("hidpp_battery_0"),
+            &[
+                ("type", "Battery\n"),
+                ("scope", "Device\n"),
+                ("capacity", "60\n"),
+            ],
+        );
+        write_sysfs(
+            &base.join("BAT2"),
+            &[("type", "Battery\n"), ("present", "0\n")],
+        );
+        write_sysfs(
+            &base.join("BAT1"),
+            &[
+                ("type", "Battery\n"),
+                ("present", "1\n"),
+                ("status", "Not charging\n"),
+                ("capacity", "100\n"),
+                ("cycle_count", "0\n"),
+                ("technology", "Unknown\n"),
+            ],
+        );
+        write_sysfs(
+            &base.join("BAT0"),
+            &[
+                ("type", "Battery\n"),
+                ("present", "1\n"),
+                ("status", "Discharging\n"),
+                ("energy_now", "78480000\n"),
+                ("energy_full", "99900000\n"),
+                ("power_now", "49000\n"),
+                ("capacity", "79\n"),
+            ],
+        );
+
+        let bats = sample_batteries_in(&base);
+        let _ = fs::remove_dir_all(&base);
+        assert_eq!(bats.len(), 2);
+        assert_eq!(bats[0].info.id, "BAT0");
+        assert!(bats[0].plugged_in);
+        assert_eq!(bats[0].rate, Some(-49));
+        assert_eq!(bats[0].remaining, None);
+
+        assert_eq!(bats[1].info.id, "BAT1");
+        assert!(bats[1].plugged_in);
+        assert_eq!(bats[1].state, "full");
+        assert_eq!(bats[1].info.cycle_count, None);
+        assert_eq!(bats[1].info.chemistry, "");
     }
 }
