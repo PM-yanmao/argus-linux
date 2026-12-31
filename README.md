@@ -30,7 +30,6 @@
   - 支持按应用、进程树、列表与分布查看，多字段搜索、排序、结束进程树、调节优先级（`nice`）、I/O 优先级（`ioprio`）与 CPU 亲和性（`sched_setaffinity`），以及进程检查（句柄、打开文件、映射模块、线程）。
   - 自动解析 XDG `.desktop` 与图标主题显示应用名称与 PNG 图标。
   - **防误杀保护**：结束/挂起进程前自动拦截桌面合成器与会话管理器（如 `kwin_wayland`、`plasmashell`、`gnome-shell`、`mutter`、`Hyprland`、`sway`、`Xorg`、`systemd --user` 等）。
-  - **诚实的缺失值显示**：普通权限下无法读取的其他用户进程磁盘 I/O 与暂不支持的每进程网络流量显示 `—`，而不是误导性的 `0`。
 - **全面硬件遥测**：
   - **CPU**：各逻辑核心负载与频率、拓扑分类、封装与分核温度（`coretemp` / `k10temp` / `zenpower*` / `cpu_thermal`）、RAPL 与 hwmon 功耗。
   - **GPU**：
@@ -141,7 +140,6 @@ This is an unofficial Linux port of **[Ray-lea/Argus](https://github.com/Ray-lea
 
 - Prebuilt `.rpm` (Fedora), `.deb` (Debian/Ubuntu), and `.AppImage` packages are automatically built and attached to [Releases](https://github.com/PM-yanmao/argus-linux/releases).
 - Package and binary name: **`argus-taskmanager`** (to avoid conflicting with Fedora's existing `argus` package).
-- Missing or unreadable metrics (such as per-process network usage or other users' disk I/O) are shown as `—` instead of `0`.
 - Licensed under **[AGPL-3.0-or-later](LICENSE)**.
 - Please report Linux-port issues and feedback to [this repository's Issues](https://github.com/PM-yanmao/argus-linux/issues), not upstream `Ray-lea/Argus`.
 
