@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 use std::process::Command;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use crate::collector::GpuSource;
@@ -46,9 +46,12 @@ fn parse_time_ns(val: &str) -> Option<u64> {
     }
 }
 
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct NvidiaPmonRow {
+    pub gpu_idx: usize,
     pub pid: u32,
+    pub is_compute: bool,
+    pub is_graphics: bool,
     pub sm_pct: u32,
     pub mem_pct: u32,
     pub enc_pct: u32,
@@ -64,36 +67,75 @@ fn parse_pmon_u32(val: &str) -> u32 {
     }
 }
 
-/// Parses `nvidia-smi pmon -c 1 -s um` stdout rows.
+/// Parses `nvidia-smi pmon -c 1 -s um` stdout rows, detecting column positions
+/// from the header line (handles newer drivers with `jpg`/`ofa` columns).
 pub fn parse_nvidia_pmon(text: &str) -> Vec<NvidiaPmonRow> {
+    let mut col_gpu = 0usize;
+    let mut col_pid = 1usize;
+    let mut col_type = 2usize;
+    let mut col_sm = 3usize;
+    let mut col_mem = 4usize;
+    let mut col_enc = 5usize;
+    let mut col_dec = 6usize;
+    let mut col_fb = 7usize;
+
     let mut rows = Vec::new();
     for line in text.lines() {
         let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some(header) = trimmed.strip_prefix('#') {
+            let names: Vec<&str> = header.split_whitespace().collect();
+            if names.iter().any(|&n| n == "pid") && names.iter().any(|&n| n == "fb") {
+                for (i, &name) in names.iter().enumerate() {
+                    match name {
+                        "gpu" => col_gpu = i,
+                        "pid" => col_pid = i,
+                        "type" => col_type = i,
+                        "sm" => col_sm = i,
+                        "mem" => col_mem = i,
+                        "enc" => col_enc = i,
+                        "dec" => col_dec = i,
+                        "fb" => col_fb = i,
+                        _ => {}
+                    }
+                }
+            }
             continue;
         }
         let cols: Vec<&str> = trimmed.split_whitespace().collect();
-        // gpu pid type sm mem enc dec fb ccpm command
-        if cols.len() < 8 {
+        let max_req = [col_gpu, col_pid, col_type, col_sm, col_mem, col_enc, col_dec, col_fb]
+            .into_iter()
+            .max()
+            .unwrap_or(7);
+        if cols.len() <= max_req {
             continue;
         }
-        let Ok(pid) = cols[1].parse::<u32>() else {
+        let Ok(pid) = cols[col_pid].parse::<u32>() else {
             continue;
         };
         if pid == 0 {
             continue;
         }
-        let fb_mb = if cols[7] == "-" {
+        let gpu_idx = cols[col_gpu].parse::<usize>().unwrap_or(0);
+        let ty = cols[col_type];
+        let is_compute = ty.contains('C');
+        let is_graphics = ty.contains('G');
+        let fb_mb = if cols[col_fb] == "-" {
             0
         } else {
-            cols[7].parse::<u64>().unwrap_or(0)
+            cols[col_fb].parse::<u64>().unwrap_or(0)
         };
         rows.push(NvidiaPmonRow {
+            gpu_idx,
             pid,
-            sm_pct: parse_pmon_u32(cols[3]).min(100),
-            mem_pct: parse_pmon_u32(cols[4]).min(100),
-            enc_pct: parse_pmon_u32(cols[5]).min(100),
-            dec_pct: parse_pmon_u32(cols[6]).min(100),
+            is_compute,
+            is_graphics,
+            sm_pct: parse_pmon_u32(cols[col_sm]).min(100),
+            mem_pct: parse_pmon_u32(cols[col_mem]).min(100),
+            enc_pct: parse_pmon_u32(cols[col_enc]).min(100),
+            dec_pct: parse_pmon_u32(cols[col_dec]).min(100),
             fb_bytes: fb_mb.saturating_mul(1024 * 1024),
         });
     }
@@ -114,6 +156,28 @@ fn query_nvidia_pmon() -> Vec<NvidiaPmonRow> {
         return Vec::new();
     }
     parse_nvidia_pmon(&String::from_utf8_lossy(&out.stdout))
+}
+
+pub(crate) fn cached_nvidia_pmon() -> Vec<NvidiaPmonRow> {
+    if !Path::new("/proc/driver/nvidia/version").exists() {
+        return Vec::new();
+    }
+    static PMON_CACHE: OnceLock<Mutex<(Instant, Vec<NvidiaPmonRow>)>> = OnceLock::new();
+    let now = Instant::now();
+    let cache = PMON_CACHE.get_or_init(|| {
+        Mutex::new((
+            now.checked_sub(SAMPLE_MIN_INTERVAL).unwrap_or(now),
+            Vec::new(),
+        ))
+    });
+    if let Ok(mut guard) = cache.lock() {
+        if now.saturating_duration_since(guard.0) >= SAMPLE_MIN_INTERVAL {
+            guard.1 = query_nvidia_pmon();
+            guard.0 = now;
+        }
+        return guard.1.clone();
+    }
+    Vec::new()
 }
 
 fn map_engine(name: &str) -> Option<(u32, &'static str)> {
@@ -325,34 +389,47 @@ impl GpuSource for LinuxGpuSource {
             });
         }
 
-        let nv_luid = self
+        let discrete_luids: Vec<u64> = self
             .adapters
             .listed
             .iter()
-            .find(|(_, layout)| matches!(layout, crate::gpu_process::GpuMemoryLayout::Discrete))
+            .filter(|(_, layout)| matches!(layout, crate::gpu_process::GpuMemoryLayout::Discrete))
             .map(|(luid, _)| *luid)
+            .collect();
+        let nv_luid = discrete_luids
+            .first()
+            .copied()
             .or_else(|| self.slot_map.values().next().map(|(luid, _)| *luid))
             .unwrap_or(0);
-        for nv in query_nvidia_pmon() {
+        for nv in cached_nvidia_pmon() {
+            let luid = discrete_luids.get(nv.gpu_idx).copied().unwrap_or(nv_luid);
             let row = out.entry(nv.pid).or_default();
             if nv.fb_bytes > 0 {
                 row.dedicated = Some(row.dedicated.unwrap_or(0).saturating_add(nv.fb_bytes));
             }
-            for (node, label, pct) in [
-                (0u32, "3D", nv.sm_pct as f32),
-                (1u32, "Video Encode", nv.enc_pct as f32),
-                (2u32, "Video Decode", nv.dec_pct as f32),
-            ] {
+            let mut engines_to_add: Vec<(u32, &'static str, f32)> = Vec::with_capacity(5);
+            if nv.is_compute && !nv.is_graphics {
+                engines_to_add.push((1, "CUDA", nv.sm_pct as f32));
+            } else if nv.is_compute && nv.is_graphics {
+                engines_to_add.push((0, "3D", nv.sm_pct as f32));
+                engines_to_add.push((1, "CUDA", nv.sm_pct as f32));
+            } else {
+                engines_to_add.push((0, "3D", nv.sm_pct as f32));
+            }
+            engines_to_add.push((2, "Copy", nv.mem_pct as f32));
+            engines_to_add.push((3, "Video Encode", nv.enc_pct as f32));
+            engines_to_add.push((4, "Video Decode", nv.dec_pct as f32));
+            for (node, label, pct) in engines_to_add {
                 if pct <= 0.0 {
                     continue;
                 }
                 let engine_name: Arc<str> = Arc::from(label);
                 if pct > row.util {
                     row.util = pct;
-                    row.engine = Some((nv_luid, engine_name.clone()));
+                    row.engine = Some((luid, engine_name.clone()));
                 }
                 row.engines.push(ProcessGpuEngine {
-                    luid: nv_luid,
+                    luid,
                     physical: 0,
                     node,
                     name: engine_name,
@@ -456,7 +533,10 @@ drm-engine-dec:\t1000000 ns
             rows,
             vec![
                 NvidiaPmonRow {
+                    gpu_idx: 0,
                     pid: 1234,
+                    is_compute: false,
+                    is_graphics: true,
                     sm_pct: 28,
                     mem_pct: 12,
                     enc_pct: 0,
@@ -464,12 +544,53 @@ drm-engine-dec:\t1000000 ns
                     fb_bytes: 512 * 1024 * 1024,
                 },
                 NvidiaPmonRow {
+                    gpu_idx: 0,
                     pid: 5678,
+                    is_compute: true,
+                    is_graphics: false,
                     sm_pct: 0,
                     mem_pct: 0,
                     enc_pct: 0,
                     dec_pct: 0,
                     fb_bytes: 256 * 1024 * 1024,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn parses_blackwell_driver_620_nvidia_pmon_with_jpg_ofa_columns() {
+        let sample = "\
+# gpu         pid   type     sm    mem    enc    dec    jpg    ofa     fb   ccpm    command
+# Idx           #    C/G      %      %      %      %      %      %     MB     MB    name
+    0        4321      C     64     22      0      0      0      0   4096      0    python3
+    1        8765    C+G     30     10      5     12      0      0   1024      0    blender
+";
+        let rows = parse_nvidia_pmon(sample);
+        assert_eq!(
+            rows,
+            vec![
+                NvidiaPmonRow {
+                    gpu_idx: 0,
+                    pid: 4321,
+                    is_compute: true,
+                    is_graphics: false,
+                    sm_pct: 64,
+                    mem_pct: 22,
+                    enc_pct: 0,
+                    dec_pct: 0,
+                    fb_bytes: 4096 * 1024 * 1024,
+                },
+                NvidiaPmonRow {
+                    gpu_idx: 1,
+                    pid: 8765,
+                    is_compute: true,
+                    is_graphics: true,
+                    sm_pct: 30,
+                    mem_pct: 10,
+                    enc_pct: 5,
+                    dec_pct: 12,
+                    fb_bytes: 1024 * 1024 * 1024,
                 },
             ]
         );

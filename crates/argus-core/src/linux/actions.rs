@@ -3,11 +3,83 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::process::Command;
 use std::time::{Duration, Instant};
 
 use crate::error::ActionError;
 use crate::identity::ProcessBirthMs;
 use crate::process::{CoreLimits, IoPriority};
+
+pub fn is_protected_session_process(pid: u32, comm: &str) -> bool {
+    if pid <= 1 {
+        return true;
+    }
+    let lower = comm.trim().to_ascii_lowercase();
+    if matches!(
+        lower.as_str(),
+        "kwin_wayland"
+            | "kwin_x11"
+            | "plasmashell"
+            | "ksmserver"
+            | "gnome-shell"
+            | "mutter"
+            | "sway"
+            | "hyprland"
+            | "wayfire"
+            | "labwc"
+            | "river"
+            | "niri"
+            | "i3"
+            | "openbox"
+            | "xfwm4"
+            | "xfce4-session"
+            | "cinnamon"
+            | "marco"
+            | "mate-session"
+            | "xorg"
+            | "xwayland"
+    ) {
+        return true;
+    }
+    if lower == "systemd"
+        && let Ok(cmdline) = fs::read_to_string(format!("/proc/{pid}/cmdline"))
+        && cmdline.split('\0').any(|arg| arg == "--user")
+    {
+        return true;
+    }
+    false
+}
+
+fn check_not_protected(pid: u32) -> Result<(), ActionError> {
+    if pid <= 1 {
+        return Err(ActionError::DesktopShell);
+    }
+    let comm = fs::read_to_string(format!("/proc/{pid}/comm")).unwrap_or_default();
+    if is_protected_session_process(pid, comm.trim()) {
+        return Err(ActionError::DesktopShell);
+    }
+    Ok(())
+}
+
+fn pkexec_kill(pids: &[u32], sig_flag: &str) -> Result<(), ActionError> {
+    if pids.is_empty() {
+        return Ok(());
+    }
+    let pid_args: Vec<String> = pids.iter().map(u32::to_string).collect();
+    let out = Command::new("pkexec")
+        .arg("kill")
+        .arg(sig_flag)
+        .args(&pid_args)
+        .output()
+        .map_err(|_| ActionError::Failed)?;
+    if out.status.success() {
+        Ok(())
+    } else if matches!(out.status.code(), Some(126 | 127)) {
+        Err(ActionError::AccessDenied)
+    } else {
+        Err(ActionError::Failed)
+    }
+}
 
 fn map_errno(errno: i32) -> ActionError {
     match errno {
@@ -33,13 +105,25 @@ fn send_signal(pid: u32, sig: libc::c_int) -> Result<(), ActionError> {
 }
 
 pub fn terminate(pid: u32, _expected: ProcessBirthMs, force: bool) -> Result<(), ActionError> {
+    check_not_protected(pid)?;
     let sig = if force { libc::SIGKILL } else { libc::SIGTERM };
-    send_signal(pid, sig)
+    match send_signal(pid, sig) {
+        Err(ActionError::AccessDenied) if !crate::privilege::is_elevated() => {
+            pkexec_kill(&[pid], if force { "-KILL" } else { "-TERM" })
+        }
+        other => other,
+    }
 }
 
 pub fn set_suspended(pid: u32, _expected: ProcessBirthMs, suspend: bool) -> Result<(), ActionError> {
+    check_not_protected(pid)?;
     let sig = if suspend { libc::SIGSTOP } else { libc::SIGCONT };
-    send_signal(pid, sig)
+    match send_signal(pid, sig) {
+        Err(ActionError::AccessDenied) if !crate::privilege::is_elevated() => {
+            pkexec_kill(&[pid], if suspend { "-STOP" } else { "-CONT" })
+        }
+        other => other,
+    }
 }
 
 pub fn set_nice(pid: u32, nice: i32) -> Result<(), ActionError> {
@@ -51,7 +135,21 @@ pub fn set_nice(pid: u32, nice: i32) -> Result<(), ActionError> {
         let errno = std::io::Error::last_os_error()
             .raw_os_error()
             .unwrap_or(libc::EIO);
-        Err(map_errno(errno))
+        let err = map_errno(errno);
+        if err == ActionError::AccessDenied && !crate::privilege::is_elevated() {
+            let out = Command::new("pkexec")
+                .args(["renice", "-n", &clamped.to_string(), "-p", &pid.to_string()])
+                .output()
+                .map_err(|_| ActionError::Failed)?;
+            if out.status.success() {
+                return Ok(());
+            }
+            if matches!(out.status.code(), Some(126 | 127)) {
+                return Err(ActionError::AccessDenied);
+            }
+            return Err(ActionError::Failed);
+        }
+        Err(err)
     }
 }
 
@@ -154,11 +252,25 @@ pub fn get_affinity(pid: u32) -> Result<CoreLimits, ActionError> {
 pub fn end_and_wait(targets: &[(u32, ProcessBirthMs)], wait: Duration) -> usize {
     let mut sent = 0usize;
     let mut pending = Vec::new();
-    for &(pid, birth) in targets {
-        if terminate(pid, birth, true).is_ok() {
-            sent += 1;
-            pending.push(pid);
+    let mut denied_pids = Vec::new();
+    for &(pid, _birth) in targets {
+        if check_not_protected(pid).is_err() {
+            continue;
         }
+        match send_signal(pid, libc::SIGKILL) {
+            Ok(()) => {
+                sent += 1;
+                pending.push(pid);
+            }
+            Err(ActionError::AccessDenied) if !crate::privilege::is_elevated() => {
+                denied_pids.push(pid);
+            }
+            _ => {}
+        }
+    }
+    if !denied_pids.is_empty() && pkexec_kill(&denied_pids, "-KILL").is_ok() {
+        sent += denied_pids.len();
+        pending.extend(denied_pids);
     }
     let deadline = Instant::now() + wait;
     while !pending.is_empty() && Instant::now() < deadline {
@@ -216,5 +328,18 @@ mod tests {
     #[test]
     fn reads_current_process_io_priority() {
         assert!(get_io_priority(std::process::id()).is_some());
+    }
+
+    #[test]
+    fn protects_desktop_and_session_managers() {
+        assert!(is_protected_session_process(0, "swapper"));
+        assert!(is_protected_session_process(1, "systemd"));
+        assert!(is_protected_session_process(1200, "kwin_wayland"));
+        assert!(is_protected_session_process(1201, "plasmashell"));
+        assert!(is_protected_session_process(1202, "gnome-shell"));
+        assert!(is_protected_session_process(1203, "Hyprland"));
+        assert!(!is_protected_session_process(2345, "firefox"));
+        assert!(!is_protected_session_process(2346, "python3"));
+        assert!(!is_protected_session_process(2347, "argus"));
     }
 }

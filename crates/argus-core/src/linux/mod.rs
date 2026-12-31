@@ -8,6 +8,7 @@ pub mod gpu;
 pub mod hardware;
 pub mod icons;
 pub mod inspector;
+pub mod nvml;
 pub mod pci_ids;
 pub mod privilege;
 pub mod process;

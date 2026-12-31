@@ -9,12 +9,14 @@
 *Community Linux port of [Ray-lea/Argus](https://github.com/Ray-lea/Argus) (based on v0.10.1)*
 
 [![Release](https://img.shields.io/github/v/release/PM-yanmao/argus-linux?include_prereleases&sort=semver&label=Release&color=2f80ed)](https://github.com/PM-yanmao/argus-linux/releases)
-[![Platform](https://img.shields.io/badge/Platform-Linux%20(Wayland%20%2F%20X11%2C%20x86__64)-0078D4)](#系统要求--requirements)
+[![Platform](https://img.shields.io/badge/Platform-Linux%20(Wayland%20%2F%20X11%2C%20x86__64)-0078D4)](#系统要求与已实测环境--tested-hardware--requirements)
 [![License](https://img.shields.io/badge/License-AGPL--3.0--or--later-A42E2B?logo=gnu&logoColor=white)](LICENSE)
+
+[下载安装](#下载与安装--installation) · [反馈问题](https://github.com/PM-yanmao/argus-linux/issues) · [上游项目 (Windows)](https://github.com/Ray-lea/Argus)
 
 </div>
 
-本项目是 [Ray-lea/Argus](https://github.com/Ray-lea/Argus)（`v0.10.1`）的社区 **Linux 移植版本**，完整保留了原版的原生 GPUI 界面与交互体验，并将数据采集、系统集成、权限提升与打包方式适配到了 Linux 桌面环境（Wayland / X11）。
+本项目是 [Ray-lea/Argus](https://github.com/Ray-lea/Argus)（`v0.10.1`）的社区 **Linux 移植版本**，完整保留了原版的原生 GPUI 界面与交互体验，并将数据采集、系统集成、权限控制与打包方式适配到了 Linux 桌面环境（Wayland / X11）。
 
 > **声明 / Notice**：本项目为非官方社区移植版本，原版版权归 [Ray-lea](https://github.com/Ray-lea) 及 Argus 贡献者所有。本项目遵循与上游一致的 **[AGPL-3.0-or-later](LICENSE)** 协议开源分发。  
 > Linux 移植相关的问题与反馈请在[本仓库 Issues](https://github.com/PM-yanmao/argus-linux/issues) 提交，请勿向上游仓库 `Ray-lea/Argus` 反馈。
@@ -24,27 +26,31 @@
 ## 主要特性 / Features
 
 - **原生 Linux 桌面体验**：基于 GPUI 的 Wayland / X11 渲染，无边框客户端窗口与自绘最小化/最大化/关闭按钮；支持 `org.kde.StatusNotifierItem` + `com.canonical.dbusmenu` 系统托盘、实时 CPU/RAM 悬浮提示、中英文动态菜单及桌面 `.desktop` 图标集成。
-- **进程管理与图标显示**：支持按应用、进程树、列表与分布查看，多字段搜索、排序、结束进程树、调节优先级（`nice`）、I/O 优先级（`ioprio`）与 CPU 亲和性（`sched_setaffinity`），进程检查（句柄、打开文件、映射模块、线程）；自动解析 XDG `.desktop` 与图标主题显示应用名称与 PNG 图标。
+- **进程管理与安全防护**：
+  - 支持按应用、进程树、列表与分布查看，多字段搜索、排序、结束进程树、调节优先级（`nice`）、I/O 优先级（`ioprio`）与 CPU 亲和性（`sched_setaffinity`），以及进程检查（句柄、打开文件、映射模块、线程）。
+  - 自动解析 XDG `.desktop` 与图标主题显示应用名称与 PNG 图标。
+  - **防误杀保护**：结束/挂起进程前自动拦截桌面合成器与会话管理器（如 `kwin_wayland`、`plasmashell`、`gnome-shell`、`mutter`、`Hyprland`、`sway`、`Xorg`、`systemd --user` 等）。
+  - **诚实的缺失值显示**：普通权限下无法读取的其他用户进程磁盘 I/O 与暂不支持的每进程网络流量显示 `—`，而不是误导性的 `0`。
 - **全面硬件遥测**：
   - **CPU**：各逻辑核心负载与频率、拓扑分类、封装与分核温度（`coretemp` / `k10temp` / `zenpower*` / `cpu_thermal`）、RAPL 与 hwmon 功耗。
   - **GPU**：
     - **Intel**（`xe` / `i915`）：GT 利用率、频率、共享显存、RAPL 核显功耗及 `/proc/<pid>/fdinfo` 进程级归因。
     - **AMD**（`amdgpu`）：`3D` / `Compute` / `Copy` / `Video` 4 引擎、`pp_dpm_sclk` / `pp_dpm_mclk` 频率、`edge` / `junction` / `mem` 温度、PWM 风扇转速及 `fdinfo` 归因。
-    - **NVIDIA**（`nvidia` 专有驱动 / `nouveau`）：`nvidia-smi` 指标（`3D` / `Video Encode` / `Video Decode` 引擎、显存带宽、风扇、PCIe 代际/通道）及 `nvidia-smi pmon` 进程级归因。
+    - **NVIDIA**（`nvidia` 专有驱动 / `nouveau`）：优先直接通过 `dlopen("libnvidia-ml.so.1")` 读取 **NVML**（零子进程开销，不可用时自动回退 `nvidia-smi`），提供 **`3D` / `CUDA` / `Copy` / `Video Encode` / `Video Decode`** 5 引擎、显存带宽、风扇与 PCIe 代际/通道信息，并动态解析 `nvidia-smi pmon`（兼容 Blackwell 620.x 新增的 `jpg`/`ofa` 列）进行进程级显存与 CUDA/3D 归因。
   - **NPU**：支持 Intel（`intel_vpu`）与 AMD（`amdxdna`）加速器的利用率、频率、显存占用、驱动版本与电源状态。
-  - **内存 / 磁盘 / 网卡**：SMBIOS / udev DMI / SPD5118 内存信息、`zram` 压缩内存与内核 Slab；NVMe/SATA 读写速率与温度；`pci.ids` 硬件型号、`getifaddrs` IPv4/IPv6 与 `iw` Wi-Fi 链路速率。
+  - **内存 / 磁盘 / 网卡**：SMBIOS / udev DMI / SPD5118 内存识别、`zram` 压缩内存与内核 Slab；NVMe/SATA 读写速率与温度；`pci.ids` 硬件型号与子系统识别、`getifaddrs` IPv4/IPv6 与 `iw` Wi-Fi 链路速率。
 - **系统服务、启动项、连接与历史**：
   - `systemd` 服务管理（非 root 时自动通过 `pkexec` 弹窗授权）。
   - XDG 自启动项管理（`~/.config/autostart` 与 `/etc/xdg/autostart`）。
   - 网络连接与端口查询（`/proc/net/*` 关联 PID）、文件占用排查（`/proc/<pid>/{fd,cwd}`）。
   - 30 天本地历史记录回溯与图表分析。
-- **按需提权**：设置页提供「以管理员权限重启」按钮，通过 `pkexec`（无 `pkexec` 时回退 `sudo -n`）保留 Wayland/X11 与用户配置目录；也支持在终端运行 `sudo -E argus-taskmanager`。
+- **按需提权**：日常无需以 root 运行整个 GUI；结束/挂起/调整其他用户进程遇到权限不足时自动通过 `pkexec kill` / `pkexec renice` 单次提权。设置页同时保留「以管理员权限重启」按钮（`pkexec`，无则回退 `sudo -n`）。
 
 ---
 
 ## 下载与安装 / Installation
 
-前往 [GitHub Releases](https://github.com/PM-yanmao/argus-linux/releases/latest) 下载对应发行版的安装包（由 GitHub Actions 自动构建）：
+前往 [GitHub Releases](https://github.com/PM-yanmao/argus-linux/releases/latest) 下载对应格式的安装包（由 GitHub Actions 自动构建）：
 
 ### Fedora / RHEL 系（`.rpm`）
 
@@ -60,10 +66,40 @@ sudo dnf install ./argus-taskmanager-*.rpm
 sudo apt install ./argus-taskmanager_*.deb
 ```
 
-### 系统要求 / Requirements
+### 便携版 AppImage（`.AppImage`）
+
+适用于 Arch、Bazzite、SteamOS 及其他发行版：
+
+```bash
+chmod +x ./Argus-Linux-*.AppImage
+./Argus-Linux-*.AppImage
+```
+
+---
+
+## 系统要求与已实测环境 / Tested Hardware & Requirements
+
+### 系统要求
 
 - Linux x86_64（Wayland 或 X11 桌面环境）
-- 可选：`polkit`（图形提权弹窗与服务控制）、`iw`（Wi-Fi 链路速率）、`nvidia-smi`（NVIDIA 专有驱动遥测）
+- 可选：`polkit`（图形提权弹窗与服务控制）、`iw`（Wi-Fi 链路速率）、NVIDIA 专有驱动（`libnvidia-ml.so.1` / `nvidia-smi`）
+
+### 已实测硬件与环境
+
+| 环境 / 硬件 | 状态 |
+| --- | --- |
+| Fedora KDE Plasma（Wayland） | ✅ 实机验证（托盘、无边框窗口、应用图标、滚动、提权） |
+| Intel Core Ultra（Series 3）+ Arc 核显（`xe`） | ✅ 实机验证（`3D` / `Video` 引擎、频率、功耗、`fdinfo`） |
+| Intel NPU（`intel_vpu`） | ✅ 实机验证（利用率、频率、显存、驱动、电源状态） |
+| NVIDIA GeForce RTX 5060 Ti（Blackwell，驱动 `620.85.02`） | ✅ 实机验证（NVML 直连、5 引擎 `3D`/`CUDA`/`Copy`/`Video Encode`/`Video Decode`、`pmon`） |
+| AMD 核显/独显（`amdgpu`）/ AMD NPU（`amdxdna`） | ⚠️ 已按内核接口实现，尚未真机测试，欢迎提交反馈 |
+| GNOME / X11 桌面环境 | ⚠️ 已支持基础运行，无边框窗口与阴影细节欢迎实测反馈 |
+
+### 已知限制
+
+- Linux 普通权限下不提供每进程网络流量（需要 root + eBPF/Netlink），因此相关列显示 `—`。
+- 其他用户进程的 `/proc/<pid>/io` 在非 root 下不可读，相关列显示 `—`。
+- GPU 默认采用与上游一致的「智能显示」（仅展示最近活跃引擎，全空闲时只显示 `3D`）；可在 GPU 图表右上角手动切换显示全部引擎与网格/聚焦/按行布局。
 
 ---
 
@@ -81,6 +117,9 @@ bash packaging/linux/build-rpm.sh
 
 # 打包 Debian/Ubuntu DEB（输出至 dist/）
 bash packaging/linux/build-deb.sh
+
+# 打包便携版 AppImage（需安装 appimagetool，输出至 dist/）
+bash packaging/linux/build-appimage.sh
 ```
 
 ### 运行测试
@@ -92,16 +131,17 @@ cargo test -p argus-view-logic --lib
 
 ### 自动发布 / Automated Releases
 
-推送形如 `v*` 的标签（例如 `v0.10.1-linux.1`）或在 GitHub Actions 手动触发 [release-linux.yml](.github/workflows/release-linux.yml)，将自动构建 `.deb`（Ubuntu 24.04）与 `.rpm`（Fedora 42）并生成 `SHA256SUMS.txt` 发布到 GitHub Releases。
+推送形如 `v*` 的标签（例如 `v0.10.1-linux.2`）或在 GitHub Actions 手动触发 [release-linux.yml](.github/workflows/release-linux.yml)，将自动构建 `.deb`（Ubuntu 24.04）、`.rpm`（Fedora 42）与 `.AppImage`，并生成 `SHA256SUMS.txt` 发布到 GitHub Releases。
 
 ---
 
 ## English Summary
 
-This is an unofficial Linux port of **[Ray-lea/Argus](https://github.com/Ray-lea/Argus)** (`v0.10.1`), preserving the native GPUI UI while replacing Windows-only backends with Linux `/proc`, `/sys`, `hwmon`, `powercap`, `drm`/`fdinfo`, `accel`, `systemd`, `StatusNotifierItem`, and `pkexec`/`sudo` integrations.
+This is an unofficial Linux port of **[Ray-lea/Argus](https://github.com/Ray-lea/Argus)** (`v0.10.1`), preserving the native GPUI UI while replacing Windows-only backends with Linux `/proc`, `/sys`, `hwmon`, `powercap`, `drm`/`fdinfo`, `accel`, direct **NVML** (`libnvidia-ml.so.1` with `nvidia-smi` fallback and 5 NVIDIA engines including `CUDA`), `systemd`, `StatusNotifierItem` tray, desktop/session manager termination protection, and on-demand `pkexec` escalation.
 
-- Prebuilt `.rpm` (Fedora) and `.deb` (Debian/Ubuntu) packages are automatically built and attached to [Releases](https://github.com/PM-yanmao/argus-linux/releases).
+- Prebuilt `.rpm` (Fedora), `.deb` (Debian/Ubuntu), and `.AppImage` packages are automatically built and attached to [Releases](https://github.com/PM-yanmao/argus-linux/releases).
 - Package and binary name: **`argus-taskmanager`** (to avoid conflicting with Fedora's existing `argus` package).
+- Missing or unreadable metrics (such as per-process network usage or other users' disk I/O) are shown as `—` instead of `0`.
 - Licensed under **[AGPL-3.0-or-later](LICENSE)**.
 - Please report Linux-port issues and feedback to [this repository's Issues](https://github.com/PM-yanmao/argus-linux/issues), not upstream `Ray-lea/Argus`.
 

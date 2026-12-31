@@ -157,6 +157,7 @@ fn parse_proc_io(text: &str) -> ProcIo {
 struct PrevSample {
     cpu_ticks: u64,
     starttime_ticks: u64,
+    io_readable: bool,
     io_read: u64,
     io_write: u64,
     first_seen: Instant,
@@ -338,10 +339,10 @@ impl ProcessSource for LinuxProcessSource {
                 .ok()
                 .map(|t| parse_proc_status(&t))
                 .unwrap_or_default();
-            let io = fs::read_to_string(proc_dir.join("io"))
+            let io_opt = fs::read_to_string(proc_dir.join("io"))
                 .ok()
-                .map(|t| parse_proc_io(&t))
-                .unwrap_or_default();
+                .map(|t| parse_proc_io(&t));
+            let io = io_opt.unwrap_or_default();
 
             let cpu_ticks = stat.utime.saturating_add(stat.stime);
             let prev = self
@@ -361,12 +362,16 @@ impl ProcessSource for LinuxProcessSource {
                 _ => 0.0,
             };
 
-            let (io_read_rate, io_write_rate) = match (prev, dt_secs) {
-                (Some(p), Some(dt)) => (
-                    (io.read_bytes.saturating_sub(p.io_read) as f64 / dt).round() as u64,
-                    (io.write_bytes.saturating_sub(p.io_write) as f64 / dt).round() as u64,
-                ),
-                _ => (0, 0),
+            let (io_read_rate, io_write_rate, disk_read, disk_write) = match io_opt {
+                Some(io) => match (prev.filter(|p| p.io_readable), dt_secs) {
+                    (Some(p), Some(dt)) => {
+                        let r = (io.read_bytes.saturating_sub(p.io_read) as f64 / dt).round() as u64;
+                        let w = (io.write_bytes.saturating_sub(p.io_write) as f64 / dt).round() as u64;
+                        (r, w, Some(r), Some(w))
+                    }
+                    _ => (0, 0, Some(0), Some(0)),
+                },
+                None => (0, 0, None, None),
             };
 
             let first_seen = prev.map_or(started, |p| p.first_seen);
@@ -375,6 +380,7 @@ impl ProcessSource for LinuxProcessSource {
                 PrevSample {
                     cpu_ticks,
                     starttime_ticks: stat.starttime_ticks,
+                    io_readable: io_opt.is_some(),
                     io_read: io.read_bytes,
                     io_write: io.write_bytes,
                     first_seen,
@@ -460,8 +466,8 @@ impl ProcessSource for LinuxProcessSource {
                 commit,
                 io_read: io_read_rate,
                 io_write: io_write_rate,
-                disk_read: Some(io_read_rate),
-                disk_write: Some(io_write_rate),
+                disk_read,
+                disk_write,
                 threads: stat.num_threads,
                 handles,
                 session_id: 1,

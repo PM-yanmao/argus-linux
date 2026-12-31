@@ -1,4 +1,4 @@
-name: Linux Release (DEB & RPM)
+name: Linux Release (DEB, RPM & AppImage)
 
 on:
   push:
@@ -56,11 +56,25 @@ jobs:
       - name: Package DEB
         run: bash packaging/linux/build-deb.sh
 
+      - name: Package AppImage
+        run: |
+          curl -fsSL -o appimagetool-x86_64.AppImage \
+            https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x appimagetool-x86_64.AppImage
+          APPIMAGETOOL="./appimagetool-x86_64.AppImage" APPIMAGE_EXTRACT_AND_RUN=1 bash packaging/linux/build-appimage.sh
+
       - name: Upload DEB artifact
         uses: actions/upload-artifact@v4
         with:
           name: argus-taskmanager-deb
           path: dist/*.deb
+          if-no-files-found: error
+
+      - name: Upload AppImage artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: argus-taskmanager-appimage
+          path: dist/*.AppImage
           if-no-files-found: error
 
   build-rpm:
@@ -126,6 +140,12 @@ jobs:
           name: argus-taskmanager-rpm
           path: release-assets
 
+      - name: Download AppImage artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: argus-taskmanager-appimage
+          path: release-assets
+
       - name: Generate SHA256SUMS
         working-directory: release-assets
         run: sha256sum * > SHA256SUMS.txt
@@ -148,6 +168,12 @@ jobs:
           **Debian / Ubuntu (`.deb`)**
           ```bash
           sudo apt install ./argus-taskmanager_*.deb
+          ```
+
+          **Portable AppImage (`.AppImage`)**
+          ```bash
+          chmod +x ./Argus-Linux-*.AppImage
+          ./Argus-Linux-*.AppImage
           ```
 
           > Package and binary are named `argus-taskmanager` (`/usr/bin/argus-taskmanager`) to avoid conflicting with Fedora's existing `argus` package.
