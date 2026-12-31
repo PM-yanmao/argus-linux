@@ -187,4 +187,5 @@ NVIDIA charts show driver-reported GPU, video encode and video decode activity. 
 ## 致谢与协议 / License & Attribution
 
 - 上游项目：[Ray-lea/Argus](https://github.com/Ray-lea/Argus)（版权归原仓库作者与贡献者所有）
+- 感谢 [mevinuu08/argus-linux](https://github.com/mevinuu08/argus-linux/tree/linux) 的 Linux 移植工作。跳过休眠独显的采样、缓存 systemd 服务查询结果这两项优化，借鉴了该项目的实现思路。
 - 开源协议：[GNU Affero General Public License v3.0 or later (AGPL-3.0-or-later)](LICENSE)
