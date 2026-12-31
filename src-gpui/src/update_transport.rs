@@ -533,8 +533,10 @@ mod fuzz {
                             prereleases,
                         ));
                     }
+                    #[cfg(windows)]
                     crate::updater::fuzz_manifest(raw);
                 }
+                #[cfg(windows)]
                 crate::updater::fuzz_text(&String::from_utf8_lossy(input));
             });
     }

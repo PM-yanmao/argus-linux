@@ -30,6 +30,7 @@ struct DiskPrev {
     write_sectors: u64,
     io_ms: u64,
     ios_completed: u64,
+    request_ms: u64,
 }
 
 #[derive(Default)]
@@ -127,6 +128,8 @@ pub struct LinuxHardwareSource {
     cached_wifi_speeds: HashMap<String, (u64, u64)>,
     pci_net_names: HashMap<String, String>,
     gpu_cards: Vec<DrmGpu>,
+    gpu_topology: BTreeSet<PathBuf>,
+    gpu_changed: bool,
     npu_devices: Vec<AccelNpu>,
     fdinfo_at: Option<Instant>,
     cached_fdinfo: HashMap<String, (u64, u64)>,
@@ -151,6 +154,7 @@ impl LinuxHardwareSource {
         ) = discover_hwmon();
         let memory_info = Arc::new(read_memory_info(mem_total, !hwmon_mem_temps.is_empty()));
         let (rapl_pkg, rapl_cores, rapl_uncore, rapl_dram, rapl_psys) = discover_rapl();
+        let gpu_topology = gpu_topology();
         let gpu_cards = discover_drm_gpus(mem_total);
         let npu_devices = discover_accel_npus();
         Self {
@@ -185,6 +189,8 @@ impl LinuxHardwareSource {
             cached_wifi_speeds: HashMap::new(),
             pci_net_names: HashMap::new(),
             gpu_cards,
+            gpu_topology,
+            gpu_changed: false,
             npu_devices,
             fdinfo_at: None,
             cached_fdinfo: HashMap::new(),
@@ -1105,6 +1111,26 @@ fn first_hwmon_dir(device_dir: &Path) -> Option<PathBuf> {
     entries.into_iter().next()
 }
 
+// Include the DRM card number and the backing PCI path: either may change
+// when a device is replaced. Headless NVIDIA GPUs may have no DRM node.
+fn gpu_topology() -> BTreeSet<PathBuf> {
+    let mut devices = BTreeSet::new();
+    if let Ok(entries) = fs::read_dir("/sys/class/drm") {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            if name.to_string_lossy().strip_prefix("card").is_some_and(|n| n.parse::<u32>().is_ok())
+                && let Ok(target) = entry.path().canonicalize()
+            {
+                devices.insert(target);
+            }
+        }
+    }
+    if let Ok(entries) = fs::read_dir("/proc/driver/nvidia/gpus") {
+        devices.extend(entries.flatten().map(|entry| entry.path()));
+    }
+    devices
+}
+
 fn discover_drm_gpus(mem_total: u64) -> Vec<DrmGpu> {
     let Ok(entries) = fs::read_dir("/sys/class/drm") else {
         return Vec::new();
@@ -1141,7 +1167,7 @@ fn discover_drm_gpus(mem_total: u64) -> Vec<DrmGpu> {
     let kernel_ver = kernel_release_short();
     let mut gpus = Vec::new();
     let mut seen_pci_slots: HashSet<String> = HashSet::new();
-    let has_nvidia_proc = Path::new("/proc/driver/nvidia/version").exists();
+    let has_nvidia_proc = super::nvml::has_devices();
     let nv_discovery_rows = if has_nvidia_proc
         || raw_cards.iter().any(|(_, _, v, _)| v == "0x10de")
     {
@@ -1959,7 +1985,26 @@ fn disk_driver_name(disk_name: &str) -> Option<String> {
     }
 }
 
-fn list_whole_disks() -> Vec<(String, u64, u64, u64, u64, u64)> {
+// diskstats fields 4 and 8 accumulate request duration, including overlap.
+// Field 10 counts busy wall time and belongs only in the activity graph.
+fn disk_counters(fields: &[&str]) -> Option<DiskPrev> {
+    let get = |i: usize| fields.get(i)?.parse::<u64>().ok();
+    Some(DiskPrev {
+        read_sectors: get(5)?,
+        write_sectors: get(9)?,
+        io_ms: get(12)?,
+        ios_completed: get(3)?.checked_add(get(7)?)?,
+        request_ms: get(6)?.checked_add(get(10)?)?,
+    })
+}
+
+fn response_time(now: &DiskPrev, prev: &DiskPrev) -> Option<f32> {
+    let count = now.ios_completed.checked_sub(prev.ios_completed)?;
+    let elapsed = now.request_ms.checked_sub(prev.request_ms)?;
+    (count > 0).then(|| elapsed as f32 / count as f32)
+}
+
+fn list_whole_disks() -> Vec<(String, DiskPrev)> {
     let Ok(text) = fs::read_to_string("/proc/diskstats") else {
         return Vec::new();
     };
@@ -1973,19 +2018,9 @@ fn list_whole_disks() -> Vec<(String, u64, u64, u64, u64, u64)> {
         if !is_whole_disk(name) {
             continue;
         }
-        let reads_completed = fields[3].parse::<u64>().unwrap_or(0);
-        let read_sectors = fields[5].parse::<u64>().unwrap_or(0);
-        let writes_completed = fields[7].parse::<u64>().unwrap_or(0);
-        let write_sectors = fields[9].parse::<u64>().unwrap_or(0);
-        let io_ms = fields[12].parse::<u64>().unwrap_or(0);
-        out.push((
-            name.to_owned(),
-            read_sectors,
-            write_sectors,
-            io_ms,
-            reads_completed.saturating_add(writes_completed),
-            out.len() as u64,
-        ));
+        if let Some(counters) = disk_counters(&fields) {
+            out.push((name.to_owned(), counters));
+        }
     }
     out
 }
@@ -2000,9 +2035,12 @@ fn sample_disks(
 ) -> Vec<DiskStats> {
     let disks = list_whole_disks();
     let mut out = Vec::with_capacity(disks.len());
-    for (disk_idx, (name, read_sectors, write_sectors, io_ms, ios_completed, _)) in
-        disks.into_iter().enumerate()
-    {
+    let connected: HashSet<_> = disks.iter().map(|(name, _)| name.as_str()).collect();
+    prev_map.retain(|name, _| connected.contains(name.as_str()));
+    infos.retain(|name, _| connected.contains(name.as_str()));
+    hwmons.retain(|name, _| connected.contains(name.as_str()));
+    for (disk_idx, (name, counters)) in disks.into_iter().enumerate() {
+        let DiskPrev { read_sectors, write_sectors, io_ms, .. } = counters;
         let volumes = mounts
             .get(&name)
             .filter(|v| !v.is_empty())
@@ -2065,9 +2103,8 @@ fn sample_disks(
                 let dr = read_sectors.saturating_sub(p.read_sectors).saturating_mul(512);
                 let dw = write_sectors.saturating_sub(p.write_sectors).saturating_mul(512);
                 let d_io = io_ms.saturating_sub(p.io_ms);
-                let d_ios = ios_completed.saturating_sub(p.ios_completed);
                 let active_pct = ((d_io as f64 / (dt * 1000.0)) * 100.0).clamp(0.0, 100.0) as f32;
-                let resp = (d_ios > 0).then(|| d_io as f32 / d_ios as f32);
+                let resp = response_time(&counters, p);
                 (
                     Some((dr as f64 / dt).round() as u64),
                     Some((dw as f64 / dt).round() as u64),
@@ -2078,15 +2115,7 @@ fn sample_disks(
             _ => (None, None, None, None),
         };
 
-        prev_map.insert(
-            name,
-            DiskPrev {
-                read_sectors,
-                write_sectors,
-                io_ms,
-                ios_completed,
-            },
-        );
+        prev_map.insert(name, counters);
 
         out.push(DiskStats {
             info,
@@ -2427,6 +2456,7 @@ fn sample_nics(
     dt_secs: Option<f64>,
 ) -> Vec<NicStats> {
     let Ok(text) = fs::read_to_string("/proc/net/dev") else {
+        prev_map.clear();
         return Vec::new();
     };
     let mut raw_nics = Vec::new();
@@ -2442,8 +2472,9 @@ fn sample_nics(
         if fields.len() < 10 {
             continue;
         }
-        let rx_bytes = fields[0].parse::<u64>().unwrap_or(0);
-        let tx_bytes = fields[8].parse::<u64>().unwrap_or(0);
+        let (Ok(rx_bytes), Ok(tx_bytes)) = (fields[0].parse::<u64>(), fields[8].parse::<u64>()) else {
+            continue;
+        };
         let sys = Path::new("/sys/class/net").join(name);
         let is_wifi = sys.join("wireless").exists() || sys.join("phy80211").exists();
         let has_device = sys.join("device").exists();
@@ -2487,6 +2518,12 @@ fn sample_nics(
             speed_bps,
         ));
     }
+
+    // Recreated interfaces can reuse the old name and start at any counter.
+    let connected: HashSet<_> = raw_nics.iter().map(|nic| nic.0.as_str()).collect();
+    prev_map.retain(|name, _| connected.contains(name.as_str()));
+    infos.retain(|name, _| connected.contains(name.as_str()));
+    pci_names.retain(|name, _| connected.contains(name.as_str()));
 
     // Sort deterministically before numbering Windows-style friendly names.
     raw_nics.sort_by_key(|item| {
@@ -2848,6 +2885,7 @@ impl HardwareSource for LinuxHardwareSource {
             .fdinfo_at
             .is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_secs(2))
         {
+            self.gpu_changed = self.gpu_topology != gpu_topology();
             let slots: HashSet<String> = self
                 .gpu_cards
                 .iter()
@@ -2899,7 +2937,15 @@ impl HardwareSource for LinuxHardwareSource {
         ((node as usize) < len).then_some(node as usize)
     }
 
+    fn gpu_needs_refresh(&self) -> bool {
+        self.gpu_changed
+    }
+
     fn refresh_gpus(&mut self, _unknown: &HashSet<u64>) {
+        self.gpu_topology = gpu_topology();
+        self.gpu_changed = false;
+        self.cached_fdinfo.clear();
+        self.fdinfo_at = None;
         self.gpu_cards = discover_drm_gpus(self.mem_total);
     }
 
@@ -3123,6 +3169,18 @@ mod tests {
     }
 
     #[test]
+    fn concurrent_disk_requests_use_request_time_and_reject_resets() {
+        let fields = "8 0 sda 2 0 8 20 1 0 4 10 0 10 30".split_whitespace().collect::<Vec<_>>();
+        let sample = disk_counters(&fields).unwrap();
+        let baseline = DiskPrev::default();
+        assert_eq!(sample.io_ms, 10);
+        assert_eq!(response_time(&sample, &baseline), Some(10.0));
+        assert_eq!(response_time(&sample, &sample), None);
+        assert_eq!(response_time(&baseline, &sample), None);
+        assert!(disk_counters(&fields[..10]).is_none());
+    }
+
+    #[test]
     fn parses_drm_fdinfo_memory() {
         let sample = "\
 pos:\t0
@@ -3141,6 +3199,18 @@ drm-resident-vram:\t128 KiB
                 512 * 1024 * 1024
             ))
         );
+    }
+
+    #[test]
+    fn gpu_topology_change_requests_refresh_and_resets_memory() {
+        let mut src = LinuxHardwareSource::new();
+        src.gpu_topology.insert(PathBuf::from("/mock/removed/card99"));
+        let _ = src.sample(&[]);
+        assert!(src.gpu_needs_refresh());
+        src.refresh_gpus(&HashSet::new());
+        assert!(!src.gpu_needs_refresh());
+        assert!(src.cached_fdinfo.is_empty());
+        assert!(src.fdinfo_at.is_none());
     }
 
     #[test]

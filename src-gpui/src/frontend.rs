@@ -126,6 +126,15 @@ const PAGES: [(Page, &str); 8] = [
     (Page::Settings, "SettingsIcon"),
     (Page::About, "InfoIcon"),
 ];
+// Cycle through visible tabs only. Linux omits the Windows Components page.
+fn cycle_visible_page(current: Page, back: bool) -> Page {
+    let Some(index) = PAGES.iter().position(|(page, _)| *page == current) else {
+        return Page::Processes;
+    };
+    let step = if back { PAGES.len() - 1 } else { 1 };
+    PAGES[(index + step) % PAGES.len()].0
+}
+
 /// The pages a start can open on (the `startPage` preference).
 fn start_pages() -> impl Iterator<Item = &'static (Page, &'static str)> {
     PAGES.iter().filter(|(page, _)| page.opens_at_start())
@@ -1238,9 +1247,15 @@ mod tests {
 
     #[test]
     fn the_navigation_lists_every_page_in_its_own_order() {
-        // Ctrl+1–9 and the tabs count along `PAGES`; `Page::index` and
-        // `Page::cycle` along `Page::ALL`.
-        assert_eq!(PAGES.map(|(page, _)| page), Page::ALL);
+        let expected = Page::ALL.into_iter()
+            .filter(|page| !cfg!(target_os = "linux") || *page != Page::Components)
+            .collect::<Vec<_>>();
+        assert_eq!(PAGES.map(|(page, _)| page).as_slice(), expected.as_slice());
+        for (index, &page) in expected.iter().enumerate() {
+            let next = expected[(index + 1) % expected.len()];
+            assert_eq!(super::cycle_visible_page(page, false), next);
+            assert_eq!(super::cycle_visible_page(next, true), page);
+        }
     }
 
     #[test]

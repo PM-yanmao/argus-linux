@@ -2,7 +2,6 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::path::Path;
 use std::process::Command;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -234,7 +233,7 @@ pub(super) fn smi(args: &[&str]) -> Option<String> {
 
 fn cached_nvidia_pmon() -> Vec<NvidiaPmonRow> {
     static CACHE: OnceLock<Mutex<Snapshot<NvidiaPmonRow>>> = OnceLock::new();
-    if !Path::new("/proc/driver/nvidia/version").exists() {
+    if !super::nvml::has_devices() {
         return Vec::new();
     }
     snapshot(&CACHE, SAMPLE_MIN_INTERVAL, || {
@@ -368,7 +367,7 @@ impl GpuSource for LinuxGpuSource {
         if self.slot_map.is_empty() {
             self.slot_map = super::hardware::drm_pci_slot_map();
         }
-        let has_nvidia_driver = Path::new("/proc/driver/nvidia/version").exists();
+        let has_nvidia_driver = super::nvml::has_devices();
         if self.slot_map.is_empty() && !has_nvidia_driver {
             self.cached.clear();
             return HashMap::new();
@@ -524,6 +523,9 @@ impl GpuSource for LinuxGpuSource {
     }
 
     fn set_adapters(&mut self, adapters: GpuAdapters) {
+        self.prev_engines.clear();
+        self.cached.clear();
+        self.last_sample_at = None;
         self.adapters = adapters;
         self.slot_map = super::hardware::drm_pci_slot_map();
     }

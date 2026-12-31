@@ -3,7 +3,6 @@
 //! proprietary NVIDIA driver is loaded.
 
 use std::ffi::{CStr, c_char, c_void};
-use std::path::Path;
 use std::sync::OnceLock;
 
 type NvmlDevice = *mut c_void;
@@ -128,8 +127,13 @@ fn c_buf_to_string(buf: &[c_char]) -> String {
         .to_owned()
 }
 
+pub(super) fn has_devices() -> bool {
+    std::fs::read_dir("/proc/driver/nvidia/gpus")
+        .is_ok_and(|entries| entries.flatten().any(|e| e.path().is_dir()))
+}
+
 fn load_nvml() -> Option<LinuxNvml> {
-    if !Path::new("/proc/driver/nvidia/version").exists() {
+    if !has_devices() {
         return None;
     }
     let handle =
@@ -206,8 +210,17 @@ fn load_nvml() -> Option<LinuxNvml> {
 }
 
 fn nvml() -> Option<&'static LinuxNvml> {
-    static NVML: OnceLock<Option<LinuxNvml>> = OnceLock::new();
-    NVML.get_or_init(load_nvml).as_ref()
+    // Do not permanently cache an initialization failure before an eGPU connects.
+    static NVML: OnceLock<LinuxNvml> = OnceLock::new();
+    static INIT: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    if let Some(lib) = NVML.get() {
+        return Some(lib);
+    }
+    let _guard = INIT.lock().ok()?;
+    if NVML.get().is_none() {
+        NVML.set(load_nvml()?).ok()?;
+    }
+    NVML.get()
 }
 
 /// Queries all NVIDIA GPUs directly via `libnvidia-ml.so.1`.
@@ -335,11 +348,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn queries_live_nvml_when_nvidia_driver_present() {
-        if !Path::new("/proc/driver/nvidia/version").exists() {
+    fn queries_live_nvml_when_nvidia_gpu_present() {
+        if !has_devices() {
             return;
         }
-        let rows = query_gpus().expect("NVML should load when /proc/driver/nvidia/version exists");
+        let rows = query_gpus().expect("NVML should load when a GPU is registered with the NVIDIA driver");
         assert!(!rows.is_empty(), "expected at least one NVIDIA GPU from NVML");
         for r in &rows {
             println!("NVML live: {r:?}");

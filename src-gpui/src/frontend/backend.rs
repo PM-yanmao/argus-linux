@@ -1808,7 +1808,7 @@ impl Desktop {
         // Ctrl+1–9 also while typing in the search box.
         if key == "tab" && m.control && !m.alt && !m.platform {
             self.act(
-                FrontendAction::Page(self.nav.page.cycle(m.shift)),
+                FrontendAction::Page(cycle_visible_page(self.nav.page, m.shift)),
                 window,
                 cx,
             );

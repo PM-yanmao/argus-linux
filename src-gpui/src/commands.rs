@@ -539,10 +539,8 @@ mod tests {
         use argus_core::watch::{WatchState, WatchView};
         use serde_json::json;
         use std::sync::{Arc, mpsc};
-        let root = std::env::temp_dir().join(format!(
-            "argus-history-host-{:?}",
-            unsafe { windows::Win32::System::Com::CoCreateGuid() }.unwrap()
-        ));
+        let dir = tempfile::Builder::new().prefix("argus-history-host-").tempdir().unwrap();
+        let root = dir.path();
         let default = root.join("default");
         let other = root.join("other");
         core_history::prepare_directory(&default, None).unwrap();
@@ -734,7 +732,7 @@ mod tests {
             Some(actual)
         );
         host.app().sampler.shutdown();
-        std::fs::remove_dir_all(root).unwrap();
+        dir.close().unwrap();
     }
 
     /// A deletion that fails comes back with its cause, which the log keeps
