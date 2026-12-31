@@ -185,13 +185,12 @@ jobs:
           Choose amd64/x86_64 for Intel and AMD PCs, or arm64/aarch64 for 64-bit ARM Linux.
           ARM64 packages are built and tested on native CI runners. Physical ARM desktop and GPU testing is pending.
 
-          ### Linux packaging and monitoring
-          - 提供 x86_64 与 ARM64 的 DEB、RPM 和 AppImage，按系统架构选择一个安装包。
-          - 修复历史页将旧显卡名称显示为额外设备的问题。旧曲线保留在「更多读数」，新曲线从升级后开始。
-          - 修复显存计数重复累加和零驻留量误报。提高包修订号以支持从旧版升级。
+          ### v0.10.1-linux.5
 
-          History now tracks PCI GPUs by address. Old recordings remain available via More readings.
-          GPU memory reporting now respects zero resident bytes and avoids counting legacy fields twice.
+          - 修复 LPCAMM2 SPD 识别问题（固件显示 `OUT OF SPEC`）。 / Fix LPCAMM2 SPD recognition (firmware shows `OUT OF SPEC`).
+          - 移除上游群联系方式，明确标注为非官方 Linux 移植。 / Remove upstream group contact info and clarify this is an unofficial Linux port.
+          - [Linux 问题反馈 / Report an issue](https://github.com/PM-yanmao/argus-linux/issues) · [上游讨论 / Discussion #611](https://github.com/Ray-lea/Argus/discussions/611)
+          - 提供 x86_64 与 ARM64 的 DEB、RPM、AppImage。ARM64 已通过原生 CI 测试，尚未验证实体桌面。
 
           ### Installation
 
