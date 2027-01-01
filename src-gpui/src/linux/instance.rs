@@ -1,13 +1,16 @@
 //! Linux single-instance enforcement using `flock(2)` and a Unix domain socket.
 
 use std::fs::{self, File, OpenOptions};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{Read, Write};
+use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::io::AsRawFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 
 use crate::native_runtime::Host;
+
+const RESTORE: u8 = 1;
 
 static ACTIVE_SOCKET: OnceLock<Mutex<Option<PathBuf>>> = OnceLock::new();
 
@@ -46,8 +49,7 @@ fn try_lock(file: &File) -> Result<bool, std::io::Error> {
         Ok(true)
     } else {
         let err = std::io::Error::last_os_error();
-        if err.raw_os_error() == Some(libc::EWOULDBLOCK)
-            || err.raw_os_error() == Some(libc::EAGAIN)
+        if err.raw_os_error() == Some(libc::EWOULDBLOCK) || err.raw_os_error() == Some(libc::EAGAIN)
         {
             Ok(false)
         } else {
@@ -71,6 +73,8 @@ pub(crate) fn acquire(identifier: &str, args: &[String]) -> Result<Option<Owner>
         .read(true)
         .write(true)
         .truncate(false)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
         .open(&lock_path)
         .map_err(|_| InstanceError)?;
     let wait_relaunch = std::env::var_os("ARGUS_RELAUNCH_WAIT").is_some();
@@ -94,12 +98,16 @@ pub(crate) fn acquire(identifier: &str, args: &[String]) -> Result<Option<Owner>
             }))
         }
         Ok(false) => {
-            if let Ok(mut stream) = UnixStream::connect(&sock_path)
-                && let Ok(payload) = serde_json::to_string(args)
-            {
-                let _ = stream.write_all(payload.as_bytes());
-                let _ = stream.write_all(b"\n");
-                let _ = stream.flush();
+            if !args.iter().any(|arg| arg == "--hidden") {
+                for _ in 0..30 {
+                    if let Ok(mut stream) = UnixStream::connect(&sock_path)
+                        && stream.write_all(&[RESTORE]).is_ok()
+                    {
+                        return Ok(None);
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+                return Err(InstanceError);
             }
             Ok(None)
         }
@@ -107,29 +115,33 @@ pub(crate) fn acquire(identifier: &str, args: &[String]) -> Result<Option<Owner>
     }
 }
 
-pub(crate) fn install(
-    host: &Host,
-    on_launch: impl Fn(&Host, Vec<String>) + Send + Sync + 'static,
-) -> Result<(), InstanceError> {
-    let sock_path = socket_slot()
-        .lock()
-        .ok()
-        .and_then(|g| g.clone());
+pub(crate) fn install(host: &Host) -> Result<(), InstanceError> {
+    let sock_path = socket_slot().lock().ok().and_then(|g| g.clone());
     let Some(sock_path) = sock_path else {
         return Ok(());
     };
-    let _ = fs::remove_file(&sock_path);
+    if let Ok(meta) = fs::symlink_metadata(&sock_path) {
+        if !meta.file_type().is_socket() || meta.uid() != unsafe { libc::geteuid() } {
+            return Err(InstanceError);
+        }
+        fs::remove_file(&sock_path).map_err(|_| InstanceError)?;
+    }
     let listener = UnixListener::bind(&sock_path).map_err(|_| InstanceError)?;
+    fs::set_permissions(&sock_path, fs::Permissions::from_mode(0o600))
+        .map_err(|_| InstanceError)?;
     let host = host.clone();
     std::thread::Builder::new()
         .name("argus-single-instance".into())
         .spawn(move || {
-            for conn in listener.incoming().flatten() {
-                let mut reader = BufReader::new(conn);
-                let mut line = String::new();
-                if reader.read_line(&mut line).is_ok() {
-                    let args: Vec<String> = serde_json::from_str(line.trim()).unwrap_or_default();
-                    on_launch(&host, args);
+            for mut conn in listener.incoming().flatten() {
+                let mut message = [0u8; 1];
+                if conn
+                    .set_read_timeout(Some(std::time::Duration::from_millis(500)))
+                    .is_ok()
+                    && conn.read_exact(&mut message).is_ok()
+                    && message == [RESTORE]
+                {
+                    crate::shell::show_main(&host);
                 }
             }
         })
@@ -145,17 +157,26 @@ pub(crate) fn running(identifier: &str) -> bool {
     matches!(try_lock(&file), Ok(false))
 }
 
-pub(crate) fn shutdown(_host: &Host) {
-    if let Ok(mut guard) = socket_slot().lock()
-        && let Some(path) = guard.take()
+fn unlink_socket(path: &std::path::Path) {
+    if let Ok(meta) = fs::symlink_metadata(path)
+        && meta.file_type().is_socket()
+        && meta.uid() == unsafe { libc::geteuid() }
     {
         let _ = fs::remove_file(path);
     }
 }
 
+pub(crate) fn shutdown(_host: &Host) {
+    if let Ok(mut guard) = socket_slot().lock()
+        && let Some(path) = guard.take()
+    {
+        unlink_socket(&path);
+    }
+}
+
 impl Drop for Owner {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.sock_path);
+        unlink_socket(&self.sock_path);
     }
 }
 
