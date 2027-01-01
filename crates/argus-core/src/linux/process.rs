@@ -221,6 +221,9 @@ fn read_affinity(pid: u32, logical_cpus: u32) -> Option<CoreLimits> {
         return None;
     }
     let count = logical_cpus.min(libc::CPU_SETSIZE as u32).min(256) as usize;
+    if count == 0 {
+        return None;
+    }
     let mut allowed = Vec::new();
     for cpu in 0..count {
         if unsafe { libc::CPU_ISSET(cpu, &set) } {
@@ -228,7 +231,7 @@ fn read_affinity(pid: u32, logical_cpus: u32) -> Option<CoreLimits> {
         }
     }
     if allowed.len() == count {
-        None
+        Some(CoreLimits::default())
     } else {
         let processors: Processors = allowed.into_iter().collect();
         Some(CoreLimits {
@@ -860,5 +863,13 @@ nonvoluntary_ctxt_switches:\t25
         assert_eq!(s.vm_swap, 1_024 * 1024);
         assert_eq!(s.voluntary_ctxt_switches, 150);
         assert_eq!(s.nonvoluntary_ctxt_switches, 25);
+    }
+
+    #[test]
+    fn read_affinity_returns_free_for_all_cores() {
+        let online = unsafe { libc::sysconf(libc::_SC_NPROCESSORS_ONLN) }.max(1) as u32;
+        assert_eq!(read_affinity(std::process::id(), 0), None);
+        let limits = read_affinity(std::process::id(), online).expect("current process affinity");
+        assert!(limits.is_free(), "expected unrestricted cores, got {limits:?}");
     }
 }

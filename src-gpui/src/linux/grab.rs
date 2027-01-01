@@ -213,8 +213,14 @@ async fn run_portal(
 ) {
     let conn = match zbus::Connection::session().await {
         Ok(c) => c,
-        Err(_) => {
-            let _ = ready_tx.send(Err(RegisterError::Os(5)));
+        Err(err) => {
+            log::warn!("GlobalShortcuts session bus connect failed: {err}");
+            let code = if unsafe { libc::geteuid() } == 0 {
+                libc::EACCES as u32
+            } else {
+                5
+            };
+            let _ = ready_tx.send(Err(RegisterError::Os(code)));
             return;
         }
     };

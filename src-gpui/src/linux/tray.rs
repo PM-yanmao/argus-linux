@@ -239,6 +239,9 @@ static RESIDENT: Mutex<Residency> = Mutex::new(Residency {
     ready: false,
     wake: None,
 });
+pub(crate) fn is_available() -> bool {
+    RESIDENT.lock().unwrap().ready
+}
 pub(crate) fn park() -> Option<smol::channel::Receiver<()>> {
     RESIDENT.lock().unwrap().park()
 }

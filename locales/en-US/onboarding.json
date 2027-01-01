@@ -21,7 +21,7 @@
     "autostartHint": "Starts silently in the system tray, without a window.",
     "hotkey": "Press {hotkey} anytime to show or hide Argus; it can be changed in Settings.",
     "hotkeyOff": "The shortcut for showing or hiding Argus is turned off. It can be turned back on in Settings.",
-    "hotkeyTaken": "{shortcut} is in use by Windows or another app (possibly another running Argus). Choose a different combination in Settings.",
+    "hotkeyTaken": "{shortcut} is in use by the system or another app (possibly another running Argus). Choose a different combination in Settings.",
     "hotkeyProblem": "{problem} The shortcut can be changed in Settings."
   },
   "components": {
@@ -36,7 +36,7 @@
     "title": "Stay up to date",
     "body": "Argus checks the selected source for updates. It verifies the installer signatures and asks for confirmation before installing.",
     "checkHint": "About a minute after start, then once a day.",
-    "notifyHint": "Uses Windows notifications while Argus is hidden or inactive.",
+    "notifyHint": "Uses system notifications while Argus is hidden or inactive.",
     "betaHint": "Beta also receives pre-releases: new features sooner, but possibly less stable.",
     "routeAuto": "Automatic",
     "unavailable": "This version can't update itself."

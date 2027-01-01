@@ -6,7 +6,7 @@
     "done": "Ended {name}.",
     "failed": "Couldn't end {name}. {error}",
     "error": {
-      "critical": "This is a critical system process. Ending it would crash Windows, so the action was blocked.",
+      "critical": "This is a critical system process. Ending it would crash the operating system, so the action was blocked.",
       "criticalityUnknown": "Argus couldn't check whether this is a critical system process, so the action was blocked."
     }
   },
@@ -137,7 +137,7 @@
     "failed": "Couldn't create a memory dump file of {name}. {error}",
     "error": {
       "accessDenied": "Access to {name} was denied. Run Argus as administrator to create its memory dump file.",
-      "accessDeniedPrivileged": "{name} is protected by Windows, so its memory dump file can't be created.",
+      "accessDeniedPrivileged": "{name} is protected by the system, so its memory dump file can't be created.",
       "refused": "A memory dump file can't be created for {name}."
     }
   },
@@ -148,9 +148,9 @@
     "failed": "Couldn't debug {name}. {error}",
     "error": {
       "accessDenied": "Access to {name} was denied. Run Argus as administrator to debug it.",
-      "accessDeniedPrivileged": "{name} is protected by Windows and can't be debugged.",
+      "accessDeniedPrivileged": "{name} is protected by the system and can't be debugged.",
       "refused": "{name} can't be debugged: while it is paused, the screen or Argus stops responding.",
-      "critical": "{name} is a critical system process. If it exits when debugging ends, Windows crashes, so the action was blocked.",
+      "critical": "{name} is a critical system process. If it exits when debugging ends, the operating system crashes, so the action was blocked.",
       "criticalityUnknown": "Could not check whether {name} is a critical system process. Debugging was blocked."
     }
   },

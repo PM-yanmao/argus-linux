@@ -169,18 +169,18 @@
       "order": "Hold the modifiers (Ctrl, Alt, Shift or Win) first, then press the other key.",
       "multipleKeys": "A global shortcut can have only one ordinary key.",
       "lockKey": "Caps Lock, Num Lock and Scroll Lock aren't part of a combination and are ignored.",
-      "maybeTaken": "If nothing happens after pressing a combination, Windows or another app may be using it."
+      "maybeTaken": "If nothing happens after pressing a combination, the system or another app may be using it."
     },
     "warning": {
       "common": "{shortcut} has its own use in many apps. As a global shortcut, it will stop working there.",
       "inApp": "{shortcut} switches pages or searches in Argus. As a global shortcut, it will no longer do that.",
       "imeSwitch": "Ctrl+Space usually switches the input method. As a global shortcut, it will no longer do that.",
       "numpad": "Keypad digits and the decimal point trigger the shortcut only while Num Lock is on.",
-      "printScreen": "{shortcut} may conflict with the Windows screenshot or a screenshot app."
+      "printScreen": "{shortcut} may conflict with the system screenshot or a screenshot app."
     },
     "error": {
       "invalid": "{shortcut} can't be used as a shortcut: {reason}",
-      "taken": "{shortcut} is in use by Windows or another app (possibly another running Argus). Choose a different combination.",
+      "taken": "{shortcut} is in use by the system or another app (possibly another running Argus). Choose a different combination.",
       "failed": "Couldn't register {shortcut} (error {code}).",
       "saveFailed": "Couldn't save the setting. The shortcut is unchanged."
     },
@@ -190,7 +190,7 @@
       "unsupported": "{key} can't be used in a global shortcut.",
       "lockKey": "Caps Lock, Num Lock and Scroll Lock can't be part of a combination.",
       "needsModifier": "A combination needs Ctrl, Alt or Win (except F13–F24 and Shift+F1–F11). Other Shift-only combinations would interfere with typing in every app.",
-      "reserved": "{shortcut} is used by Windows or by most apps.",
+      "reserved": "{shortcut} is used by the system or by most apps.",
       "taskManager": "Ctrl+Shift+Esc opens Task Manager. To have it open Argus, turn on “Replace Task Manager” in Settings → Permissions.",
       "editing": "{shortcut} is used for copy, paste and other editing."
     }
@@ -284,7 +284,7 @@
   "motion": {
     "window": {
       "title": "Window transitions",
-      "desc": "Fade the window when showing, hiding, minimizing or restoring it. Follows the Windows Animation effects setting by default."
+      "desc": "Fade the window when showing, hiding, minimizing or restoring it. Follows the system Animation effects setting by default."
     },
     "ui": {
       "title": "Interface animations",
@@ -601,7 +601,7 @@
     },
     "notify": {
       "title": "Notify me when an update is available",
-      "desc": "While the window is hidden in the system tray or not in front, a Windows notification announces new versions. Click it to see what's new. When off, only the window shows the notice.",
+      "desc": "While the window is hidden in the system tray or not in front, a system notification announces new versions. Click it to see what's new. When off, only the window shows the notice.",
       "manual": "Automatic update checks are off: new versions are announced only after Check for updates is clicked.",
       "trayHidden": "The tray icon is hidden: new versions are announced in the window once it opens."
     }

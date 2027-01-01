@@ -227,11 +227,11 @@
     "columnSmuC0": "C0 (SMU)",
     "columnC1": "C1 (SMU)",
     "columnC6": "CC6 (SMU)",
-    "columnOsC1": "C1 (Windows)",
-    "columnOsC2": "C2 (Windows)",
-    "columnOsC3": "C3 (Windows)",
-    "idleStates": "Idle states (Windows)",
-    "idleSource": "Idle-state classes reported by Windows, averaged across logical processors.",
+    "columnOsC1": "C1 (system)",
+    "columnOsC2": "C2 (system)",
+    "columnOsC3": "C3 (system)",
+    "idleStates": "Idle states (system)",
+    "idleSource": "Idle-state classes reported by the system, averaged across logical processors.",
     "idleTitle": "Idle states",
     "idleSummary": "{source}: {values}",
     "packageLimits": "Package limit status",
@@ -374,14 +374,14 @@
     "unavailable": "No disk details.",
     "held": {
       "title": "Automatic reading paused",
-      "reason": "Argus closed unexpectedly during or shortly after the last read. If Windows crashed, trying again could trigger another crash. Automatic reads resume after Argus runs normally for 2 minutes following the read.",
+      "reason": "Argus closed unexpectedly during or shortly after the last read. If the system crashed, trying again could trigger another crash. Automatic reads resume after Argus runs normally for 2 minutes following the read.",
       "read": "Read anyway"
     },
     "performanceUnavailable": "Disk performance counters are temporarily unavailable.",
     "volumeCounters": "Figures cover only volume {volumes}.",
     "volumeCountersMultiple": "Read/write rates and response time are aggregated from volumes {volumes}; active time is unavailable.",
     "openFailed": "This disk could not be opened.",
-    "errorCode": "Windows error code {code}",
+    "errorCode": "System error code {code}",
     "health": "Health",
     "status": {
       "good": "Good",
@@ -506,7 +506,7 @@
     "rotation": "Rotation speed",
     "rpm": "{value} RPM",
     "sources": {
-      "windows": "Windows failure prediction",
+      "windows": "System failure prediction",
       "ata": "ATA SMART",
       "sat": "ATA SMART (bridge)",
       "scsi": "SCSI health log"

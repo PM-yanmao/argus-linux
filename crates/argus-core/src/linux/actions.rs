@@ -337,12 +337,21 @@ pub fn get_affinity(pid: u32) -> Result<CoreLimits, ActionError> {
             .unwrap_or(libc::EIO);
         return Err(map_errno(errno));
     }
+    let online = (unsafe { libc::sysconf(libc::_SC_NPROCESSORS_ONLN) }.max(1) as usize)
+        .min(libc::CPU_SETSIZE as usize);
+    let mut online_set = 0usize;
     let groups = (libc::CPU_SETSIZE as usize).div_ceil(64);
     let mut masks = vec![0u64; groups];
     for cpu in 0..libc::CPU_SETSIZE as usize {
         if unsafe { libc::CPU_ISSET(cpu, &set) } {
             masks[cpu / 64] |= 1u64 << (cpu % 64);
+            if cpu < online {
+                online_set += 1;
+            }
         }
+    }
+    if online_set == online {
+        return Ok(CoreLimits::default());
     }
     Ok(CoreLimits {
         sets: Default::default(),
@@ -474,5 +483,6 @@ mod tests {
     #[test]
     fn empty_affinity_resets_to_all_online_cpus() {
         assert_eq!(set_affinity(std::process::id(), &CoreLimits::default()), Ok(()));
+        assert_eq!(get_affinity(std::process::id()), Ok(CoreLimits::default()));
     }
 }

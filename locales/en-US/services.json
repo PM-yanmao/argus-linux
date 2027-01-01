@@ -35,17 +35,17 @@
   "delete": {
     "title": "Delete service {name}?",
     "body": "The service {service} and its settings will be removed. This cannot be undone; the service’s program files are kept.",
-    "running": "The service has not stopped yet; Windows removes it once it stops.",
-    "system": "The service executable is in the Windows folder. Deleting the service may disable system features or prevent Windows from starting.",
+    "running": "The service has not stopped yet; the system removes it once it stops.",
+    "system": "This service is a critical system component. Deleting it may disable system features or prevent the system from starting.",
     "done": "Deleted service {name}.",
-    "pending": "Service {name} is marked for deletion. Windows removes it once it stops and no other program is using it.",
+    "pending": "Service {name} is marked for deletion. The system removes it once it stops and no other program is using it.",
     "error": {
       "accessDenied": "Access denied: service {name} could not be deleted. Turn on the privileged service in Settings, or run Argus as administrator.",
       "notFound": "Service {name} was not found.",
       "refused": "Service {name} cannot be deleted.",
       "serviceOutdated": "Access denied: service {name} could not be deleted. The privileged service version is incompatible; update the service and try again.",
       "generic": "Could not delete service {name}: {error}",
-      "accessDeniedPrivileged": "Windows denied the request to delete service “{name}”. Windows or security software may protect this service."
+      "accessDeniedPrivileged": "The system denied the request to delete service “{name}”. System policy or permissions may protect this service."
     }
   },
   "copied": {
@@ -72,7 +72,7 @@
     "notFound": "Service {name} wasn't found.",
     "refused": "Argus can't change service {name}.",
     "serviceOutdated": "Couldn't change service {name}: access denied. The privileged service version is incompatible; update the service and try again.",
-    "accessDeniedPrivileged": "Windows denied the change to service “{name}”. Windows or security software may protect this service."
+    "accessDeniedPrivileged": "The system denied the change to service “{name}”. System policy or permissions may protect this service."
   },
   "failed": {
     "start": "Couldn't start service {name}: {error}",
@@ -83,6 +83,6 @@
   "cause": {
     "notFound": "The service wasn't found.",
     "refused": "Argus doesn't allow this operation on the service.",
-    "accessDeniedPrivileged": "Windows denied the operation. Windows or security software may protect this service."
+    "accessDeniedPrivileged": "The system denied the operation. System policy or permissions may protect this service."
   }
 }

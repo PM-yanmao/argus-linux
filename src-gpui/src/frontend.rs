@@ -1211,7 +1211,11 @@ impl Desktop {
     fn close_main(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let host = self.host.clone();
         let settings = host.settings().get();
-        if self.options.test || !settings.close_to_tray || !settings.tray_visible {
+        if self.options.test
+            || !settings.close_to_tray
+            || !settings.tray_visible
+            || !crate::shell::tray::is_available()
+        {
             host.exit(0);
             self.quit_when_settled(cx);
             return;
@@ -1222,8 +1226,9 @@ impl Desktop {
             return;
         }
         let Some(restore) = crate::shell::tray::park() else {
-            // A panel without an active tray cannot bring a removed window back.
-            window.minimize_window();
+            // Without an active tray icon to restore from, close should quit cleanly.
+            host.exit(0);
+            self.quit_when_settled(cx);
             return;
         };
         crate::window_state::record(window.window_bounds());
