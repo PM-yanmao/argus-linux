@@ -213,6 +213,7 @@ impl Desktop {
                 file_version.to_owned(),
             ));
         }
+        #[cfg(not(target_os = "linux"))]
         if !picked.group {
             version.extend(self.signature_fact(key, process));
         }
@@ -355,7 +356,9 @@ impl Desktop {
             }
         };
         let [sets, affinity] = self.core_facts(process);
-        vec![
+        #[cfg(target_os = "linux")]
+        let _ = (integrity, &sets);
+        let mut facts = vec![
             Fact::selectable(
                 "details-pid",
                 label("processes.column.pid.label"),
@@ -383,52 +386,66 @@ impl Desktop {
                 info.and_then(|info| info.user.clone())
                     .unwrap_or_else(missing),
             ),
-            Fact::selectable("details-integrity", label("details.integrity"), integrity),
-            Fact::selectable(
-                "details-architecture",
-                label("details.architecture"),
-                architecture,
-            ),
-            Fact::selectable("details-priority", label("details.priority"), priority),
-            Fact::selectable(
-                "details-io-priority",
-                column("ioPriority"),
-                level("ioPriority", process.io_priority.map(|p| p.as_str())),
-            ),
-            Fact::selectable(
+        ];
+        #[cfg(not(target_os = "linux"))]
+        facts.push(Fact::selectable(
+            "details-integrity",
+            label("details.integrity"),
+            integrity,
+        ));
+        facts.push(Fact::selectable(
+            "details-architecture",
+            label("details.architecture"),
+            architecture,
+        ));
+        facts.push(Fact::selectable(
+            "details-priority",
+            label("details.priority"),
+            priority,
+        ));
+        facts.push(Fact::selectable(
+            "details-io-priority",
+            column("ioPriority"),
+            level("ioPriority", process.io_priority.map(|p| p.as_str())),
+        ));
+        #[cfg(not(target_os = "linux"))]
+        {
+            facts.push(Fact::selectable(
                 "details-memory-priority",
                 column("memoryPriority"),
                 level(
                     "memoryPriority",
                     process.memory_priority.map(|p| p.as_str()),
                 ),
+            ));
+            facts.push(sets);
+        }
+        facts.push(affinity);
+        #[cfg(not(target_os = "linux"))]
+        facts.push(Fact::selectable(
+            "details-efficiency",
+            label("common.efficiencyMode"),
+            on_off(process.efficiency, "common.on", "common.off"),
+        ));
+        facts.push(Fact::selectable(
+            "details-suspended",
+            column("suspended"),
+            on_off(
+                process.suspended,
+                "processes.columns.yes",
+                "processes.columns.no",
             ),
-            sets,
-            affinity,
-            Fact::selectable(
-                "details-efficiency",
-                label("common.efficiencyMode"),
-                on_off(process.efficiency, "common.on", "common.off"),
-            ),
-            Fact::selectable(
-                "details-suspended",
-                column("suspended"),
-                on_off(
-                    process.suspended,
-                    "processes.columns.yes",
-                    "processes.columns.no",
-                ),
-            ),
-            Fact::selectable(
-                "details-session",
-                label("details.session"),
-                if pending {
-                    missing()
-                } else {
-                    process.session_id.to_string()
-                },
-            ),
-        ]
+        ));
+        facts.push(Fact::selectable(
+            "details-session",
+            label("details.session"),
+            if pending {
+                missing()
+            } else {
+                process.session_id.to_string()
+            },
+        ));
+        facts
     }
 
     /// Resource readings of one process, or of an app group's members added up.
@@ -486,6 +503,7 @@ impl Desktop {
                 .quiet(peak(Col::PeakVirtualSize, &bytes)),
             );
         }
+        #[cfg(not(target_os = "linux"))]
         for (field, col) in [
             ("pagedPool", Col::PagedPool),
             ("nonPagedPool", Col::NonPagedPool),

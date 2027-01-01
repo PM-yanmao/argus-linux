@@ -527,7 +527,15 @@ pub(super) fn catalogue(
         ("cpuVoltage", p.cpu_e, Unit::Volts, Axis::Voltage),
     ] {
         let mut reading = Reading::new(key, short(key), long(key), Group::Cpu, color, unit, axis);
-        reading.service = matches!(key, "cpuTemp" | "cpuVoltage") || service(key);
+        #[cfg(target_os = "linux")]
+        {
+            let _ = &service;
+            reading.service = false;
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            reading.service = matches!(key, "cpuTemp" | "cpuVoltage") || service(key);
+        }
         reading.recorded = has(key);
         out.push(reading);
     }
@@ -545,7 +553,10 @@ pub(super) fn catalogue(
             Unit::Rpm,
             Axis::Auto,
         );
-        reading.service = true;
+        #[cfg(not(target_os = "linux"))]
+        {
+            reading.service = true;
+        }
         reading.recorded = true;
         out.push(reading);
     }
@@ -601,7 +612,10 @@ pub(super) fn catalogue(
             Axis::Temperature,
         )
         .trend("mem");
-        reading.service = true;
+        #[cfg(not(target_os = "linux"))]
+        {
+            reading.service = true;
+        }
         reading.recorded = true;
         out.push(reading);
     }

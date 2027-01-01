@@ -197,7 +197,10 @@ impl Desktop {
             None if limits.iter().all(Option::is_some) => Known::Differ,
             None => Known::Unread,
         };
-        let picker = Picker::new(Layout::clone(&layout), shared);
+        #[allow(unused_mut)]
+        let mut picker = Picker::new(Layout::clone(&layout), shared);
+        #[cfg(target_os = "linux")]
+        picker.set_means(Means::Affinity);
         self.form(NUMBERS, &picker.text(), window, cx);
         let numbers = self.overlay.forms[NUMBERS].clone();
         let mut open = self.new_core_picker(CoreHost::Dialog, picker, numbers, window, cx);
@@ -570,6 +573,12 @@ impl Desktop {
                     );
                 }))
         };
+        #[cfg(target_os = "linux")]
+        return div()
+            .flex()
+            .gap(px(12.))
+            .child(card(Means::Affinity, "affinity"));
+        #[cfg(not(target_os = "linux"))]
         div()
             .flex()
             .gap(px(12.))

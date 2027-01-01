@@ -59,7 +59,34 @@ fn resolve_executable(bin: &str) -> Option<String> {
     None
 }
 
-pub fn parse_desktop_entry(
+pub fn infer_publisher(filename: &str, fields: &HashMap<String, String>) -> Option<String> {
+    for key in ["X-Vendor", "X-GNOME-Autostart-Vendor", "Vendor"] {
+        if let Some(val) = fields.get(key).map(|s| s.trim()).filter(|s| !s.is_empty()) {
+            return Some(val.to_owned());
+        }
+    }
+    let lower = filename.to_ascii_lowercase();
+    for (prefix, vendor) in [
+        ("org.kde.", "KDE"),
+        ("org.gnome.", "GNOME"),
+        ("org.freedesktop.", "freedesktop.org"),
+        ("com.google.", "Google"),
+        ("org.mozilla.", "Mozilla"),
+        ("com.valvesoftware.", "Valve"),
+        ("dev.argus.", "Argus"),
+        ("com.microsoft.", "Microsoft"),
+        ("com.spotify.", "Spotify"),
+        ("org.telegram.", "Telegram"),
+        ("com.discordapp.", "Discord"),
+    ] {
+        if lower.starts_with(prefix) {
+            return Some(vendor.to_owned());
+        }
+    }
+    None
+}
+
+fn parse_desktop_entry(
     filename: &str,
     content: &str,
     location: &'static str,
@@ -136,7 +163,7 @@ pub fn parse_desktop_entry(
         enabled,
         blocked: None,
         exists,
-        publisher: None,
+        publisher: infer_publisher(filename, &fields),
         description,
         icon: None,
     })
@@ -350,5 +377,24 @@ X-GNOME-Autostart-enabled=false
             parse_desktop_entry("demo.desktop", &enabled_text, "userFolder", false, false).unwrap();
         assert_eq!(toggled.name, "Demo App");
         assert!(toggled.enabled);
+    }
+
+    #[test]
+    fn infers_startup_publisher() {
+        let mut fields = HashMap::new();
+        assert_eq!(
+            infer_publisher("org.kde.dolphin.desktop", &fields).as_deref(),
+            Some("KDE")
+        );
+        assert_eq!(
+            infer_publisher("dev.argus.taskmanager.desktop", &fields).as_deref(),
+            Some("Argus")
+        );
+        assert_eq!(infer_publisher("custom.desktop", &fields), None);
+        fields.insert("X-Vendor".to_owned(), "Acme Corp".to_owned());
+        assert_eq!(
+            infer_publisher("custom.desktop", &fields).as_deref(),
+            Some("Acme Corp")
+        );
     }
 }

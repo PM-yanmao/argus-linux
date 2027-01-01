@@ -247,13 +247,21 @@ pub fn set_nice(pid: u32, expected: ProcessBirthMs, nice: i32) -> Result<(), Act
 
 pub fn set_affinity(pid: u32, limits: &CoreLimits) -> Result<(), ActionError> {
     let mut set: libc::cpu_set_t = unsafe { std::mem::zeroed() };
-    let masks: Vec<u64> = limits.affinity.clone().into();
-    for (group, mask) in masks.into_iter().enumerate() {
-        for bit in 0..64 {
-            if mask & (1u64 << bit) != 0 {
-                let cpu = group * 64 + bit;
-                if cpu < libc::CPU_SETSIZE as usize {
-                    unsafe { libc::CPU_SET(cpu, &mut set) };
+    if limits.affinity.is_empty() {
+        let online = unsafe { libc::sysconf(libc::_SC_NPROCESSORS_ONLN) }.max(1) as usize;
+        let count = online.min(libc::CPU_SETSIZE as usize);
+        for cpu in 0..count {
+            unsafe { libc::CPU_SET(cpu, &mut set) };
+        }
+    } else {
+        let masks: Vec<u64> = limits.affinity.clone().into();
+        for (group, mask) in masks.into_iter().enumerate() {
+            for bit in 0..64 {
+                if mask & (1u64 << bit) != 0 {
+                    let cpu = group * 64 + bit;
+                    if cpu < libc::CPU_SETSIZE as usize {
+                        unsafe { libc::CPU_SET(cpu, &mut set) };
+                    }
                 }
             }
         }
@@ -461,5 +469,10 @@ mod tests {
         assert!(!is_protected_session_process(2345, "firefox"));
         assert!(!is_protected_session_process(2346, "python3"));
         assert!(!is_protected_session_process(2347, "argus"));
+    }
+
+    #[test]
+    fn empty_affinity_resets_to_all_online_cpus() {
+        assert_eq!(set_affinity(std::process::id(), &CoreLimits::default()), Ok(()));
     }
 }

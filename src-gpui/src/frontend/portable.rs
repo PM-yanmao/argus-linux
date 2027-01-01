@@ -34,13 +34,19 @@ impl Desktop {
     /// that restart. Nor in a run of the task manager replacement
     /// (`holds_back`): it comes at a later start.
     pub(in crate::frontend) fn announce_portable(&mut self) -> bool {
-        if self.options.test
-            || !self.portable()
-            || self.holds_back()
-            || self.prefs.get(SHOWN, false)
+        #[cfg(target_os = "linux")]
         {
             return false;
         }
+        #[cfg(not(target_os = "linux"))]
+        {
+            if self.options.test
+                || !self.portable()
+                || self.holds_back()
+                || self.prefs.get(SHOWN, false)
+            {
+                return false;
+            }
         let visible = self
             .host
             .get_window("main")
@@ -75,8 +81,9 @@ impl Desktop {
         self.prefs.set(SHOWN, true);
         // One request is enough for a run.
         self.skip_star_this_run();
-        self.show_portable_notice();
-        true
+            self.show_portable_notice();
+            true
+        }
     }
 
     /// Brings the notice in, whatever was shown before.

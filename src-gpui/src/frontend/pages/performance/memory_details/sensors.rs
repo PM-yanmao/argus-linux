@@ -176,6 +176,9 @@ impl Desktop {
             ));
         }
         // Said in place of "no timings": what is missing is support for them.
+        #[cfg(target_os = "linux")]
+        let hint: Option<AnyElement> = None;
+        #[cfg(not(target_os = "linux"))]
         let hint = self.support_hint(hardware_support::SupportScope::Memory, cx);
         let mut notes = Vec::new();
         for (state, key) in [

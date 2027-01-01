@@ -384,8 +384,13 @@ impl Desktop {
     ) -> Vec<AnyElement> {
         let monitor = &self.held.settings.desktop_monitor;
         type Make = fn(bool) -> AppCommand;
-        let settings: [(&str, &str, bool, bool, Make); 4] = [
-            (
+        let mut settings: Vec<(&str, &str, bool, bool, Make)> = Vec::new();
+        #[cfg(not(target_os = "linux"))]
+        let show_topmost = true;
+        #[cfg(target_os = "linux")]
+        let show_topmost = std::env::var_os("WAYLAND_DISPLAY").is_none();
+        if show_topmost {
+            settings.push((
                 "editor-desktopTopmost",
                 "topmost",
                 monitor.topmost,
@@ -396,38 +401,40 @@ impl Desktop {
                         ..Default::default()
                     })
                 },
-            ),
-            (
-                "editor-desktopLocked",
-                "locked",
-                monitor.locked,
-                false,
-                |on| {
-                    AppCommand::SetDesktopMonitor(DesktopMonitorPatch {
-                        locked: Some(on),
-                        ..Default::default()
-                    })
-                },
-            ),
-            (
-                "editor-desktopClickThrough",
-                "clickThrough",
-                monitor.click_through,
-                true,
-                |on| {
-                    AppCommand::SetDesktopMonitor(DesktopMonitorPatch {
-                        click_through: Some(on),
-                        ..Default::default()
-                    })
-                },
-            ),
-            ("editor-desktopCard", "card", monitor.card, true, |on| {
+            ));
+        }
+        settings.push((
+            "editor-desktopLocked",
+            "locked",
+            monitor.locked,
+            false,
+            |on| {
                 AppCommand::SetDesktopMonitor(DesktopMonitorPatch {
-                    card: Some(on),
+                    locked: Some(on),
                     ..Default::default()
                 })
-            }),
-        ];
+            },
+        ));
+        #[cfg(not(target_os = "linux"))]
+        settings.push((
+            "editor-desktopClickThrough",
+            "clickThrough",
+            monitor.click_through,
+            true,
+            |on| {
+                AppCommand::SetDesktopMonitor(DesktopMonitorPatch {
+                    click_through: Some(on),
+                    ..Default::default()
+                })
+            },
+        ));
+        #[cfg(not(target_os = "linux"))]
+        settings.push(("editor-desktopCard", "card", monitor.card, true, |on| {
+            AppCommand::SetDesktopMonitor(DesktopMonitorPatch {
+                card: Some(on),
+                ..Default::default()
+            })
+        }));
         let rows = settings
             .into_iter()
             .map(|(id, texts, on, described, make)| {

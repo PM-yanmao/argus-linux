@@ -100,8 +100,8 @@ fn items(host: &Host, cfg: &Settings, recent: &mut [Recent; 2]) -> String {
             })
             .collect::<Vec<_>>()
     };
-    let desktop=desk.shown().then(||json!({"items":rows(false),"font":desk.font,"style":format!("{:?}",desk.style),"zoom":desk.zoom,"opacity":desk.opacity,"background":desk.background,"corner":desk.corner}));
-    let panel=bar.enabled.then(||json!({"items":rows(true),"font":bar.font,"style":format!("{:?}",bar.style),"opacity":bar.opacity,"rows":bar.rows.clamp(1,2)}));
+    let desktop=desk.shown().then(||json!({"items":rows(false),"font":desk.font,"style":format!("{:?}",desk.style),"layout":format!("{:?}",desk.layout),"locked":desk.locked,"columns":desk.columns,"topmost":desk.topmost,"clickThrough":desk.click_through,"zoom":desk.zoom,"opacity":desk.opacity,"background":desk.background,"corner":desk.corner}));
+    let panel=bar.enabled.then(||json!({"items":rows(true),"font":bar.font,"style":format!("{:?}",bar.style),"size":bar.size,"fontWeight":bar.font_weight,"align":format!("{:?}",bar.align),"opacity":bar.opacity,"rows":bar.rows.clamp(1,2)}));
     json!({"desktop":desktop,"panel":panel}).to_string()
 }
 

@@ -8,7 +8,17 @@ use argus_view_logic::name_marks;
 
 /// Each mark's preference, its title and what it covers, in the order the
 /// marks follow a name.
-const MARKS: [(&str, &str, Option<&str>); 4] = [
+#[cfg(target_os = "linux")]
+const MARKS: &[(&str, &str, Option<&str>)] = &[
+    (
+        name_marks::ELEVATED,
+        "settings.nameMarks.elevated",
+        Some("settings.nameMarks.elevatedDesc"),
+    ),
+    (name_marks::X86, "settings.nameMarks.x86", None),
+];
+#[cfg(not(target_os = "linux"))]
+const MARKS: &[(&str, &str, Option<&str>)] = &[
     (
         name_marks::HUNG,
         "settings.nameMarks.hung",
@@ -52,7 +62,7 @@ impl Desktop {
             .text_size(theme::font(13.))
             .text_color(p.ink);
         let (mut count, mut found) = (0, false);
-        for (key, title, desc) in MARKS {
+        for &(key, title, desc) in MARKS {
             let on = match key {
                 name_marks::HUNG => shown.hung,
                 name_marks::SIGNATURE => shown.signature,

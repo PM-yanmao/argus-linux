@@ -442,6 +442,49 @@ impl Desktop {
             [shown_title, shown_desc],
         );
         // The settings that need a visible icon fold away with it.
+        #[cfg(target_os = "linux")]
+        let _ = (card, menu);
+        #[cfg(target_os = "linux")]
+        return vec![
+            shown,
+            self.setting_text(
+                "trayIcon",
+                "TrayIcon",
+                "components.tray.icon.title",
+                "components.tray.icon.desc",
+                vec![icon],
+            )
+            .with_terms(icon_terms.iter().cloned())
+            .folded("trayIcon", visible),
+            self.setting_text(
+                "trayMetric",
+                "PulseIcon",
+                "components.tray.metric.title",
+                if look == TrayIcon::Runner {
+                    "components.tray.metric.runner"
+                } else {
+                    "components.tray.metric.desc"
+                },
+                vec![metric],
+            )
+            .with_terms(icon_terms)
+            .folded("trayMetric", visible),
+            // What closing the window does, as it is set: off, it exits.
+            self.setting_text(
+                "closeToTray",
+                "CloseIcon",
+                "settings.startup.closeToTray.title",
+                if resident {
+                    "settings.startup.closeToTray.desc"
+                } else {
+                    "settings.startup.closeToTray.off"
+                },
+                vec![close],
+            ),
+            self.tray_page_setting(cx),
+            interval,
+        ];
+        #[cfg(not(target_os = "linux"))]
         vec![
             shown,
             self.setting_text(

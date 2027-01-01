@@ -261,6 +261,8 @@ pub struct LinuxProcessSource {
     page_size: u64,
     prev: HashMap<u32, PrevSample>,
     app_cache: HashMap<(u32, u64), bool>,
+    cmdline_cache: HashMap<(u32, u64), Option<Arc<str>>>,
+    arch_cache: HashMap<Arc<str>, Option<&'static str>>,
     prev_total_ticks: Option<u64>,
     last_started: Option<Instant>,
     last_sample_at: Option<Instant>,
@@ -281,6 +283,8 @@ impl LinuxProcessSource {
             page_size: page_size(),
             prev: HashMap::new(),
             app_cache: HashMap::new(),
+            cmdline_cache: HashMap::new(),
+            arch_cache: HashMap::new(),
             prev_total_ticks: None,
             last_started: None,
             last_sample_at: None,
@@ -338,6 +342,7 @@ impl ProcessSource for LinuxProcessSource {
 
         let mut next_prev = HashMap::with_capacity(self.prev.len());
         let mut next_app_cache = HashMap::with_capacity(self.app_cache.len());
+        let mut next_cmdline_cache = HashMap::with_capacity(self.cmdline_cache.len());
         let mut rows = Vec::with_capacity(self.prev.len().max(128));
 
         let Ok(entries) = fs::read_dir("/proc") else {
@@ -485,6 +490,28 @@ impl ProcessSource for LinuxProcessSource {
                 read_affinity(pid, logical_cpus)
             };
 
+            let key_inst = (pid, stat.starttime_ticks);
+            let command_line = if let Some(cached) = self.cmdline_cache.get(&key_inst) {
+                cached.clone()
+            } else {
+                fs::read(proc_dir.join("cmdline"))
+                    .ok()
+                    .and_then(|bytes| super::details::format_cmdline(&bytes))
+                    .map(Arc::<str>::from)
+            };
+            next_cmdline_cache.insert(key_inst, command_line.clone());
+
+            let architecture = exe_path.as_ref().and_then(|p| {
+                if let Some(&cached) = self.arch_cache.get(p) {
+                    return cached;
+                }
+                let clean = p.strip_suffix(" (deleted)").unwrap_or(p.as_ref());
+                let arch = super::details::read_elf_arch(std::path::Path::new(clean))
+                    .map(|a| a.as_str());
+                self.arch_cache.insert(p.clone(), arch);
+                arch
+            });
+
             let file_meta = exe_path
                 .as_deref()
                 .and_then(|p| self.meta.get_or_request(p));
@@ -565,8 +592,9 @@ impl ProcessSource for LinuxProcessSource {
                 description: file_meta.as_ref().and_then(|m| m.description.clone()),
                 icon: file_meta.as_ref().and_then(|m| m.icon),
                 facts: Facts {
+                    command_line,
+                    architecture,
                     elevated: status.euid.map(|u| u == 0),
-                    ..Default::default()
                 },
                 cpu,
                 cpu_time: cpu_time_ms,
@@ -622,6 +650,10 @@ impl ProcessSource for LinuxProcessSource {
 
         self.prev = next_prev;
         self.app_cache = next_app_cache;
+        self.cmdline_cache = next_cmdline_cache;
+        if self.arch_cache.len() > 2048 {
+            self.arch_cache.clear();
+        }
         self.prev_total_ticks = total_now;
         self.last_sample_at = Some(started);
         self.tcp.update(&mut rows);

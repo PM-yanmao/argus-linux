@@ -1,6 +1,8 @@
 //! The rules window's editor: what the rule shown gives its program, a card
 //! for each thing with its choices side by side.
-use super::list::{IO_PRIORITIES, MEMORY_PRIORITIES, PRIORITIES};
+#[cfg(not(target_os = "linux"))]
+use super::list::MEMORY_PRIORITIES;
+use super::list::{IO_PRIORITIES, PRIORITIES};
 use super::*;
 use crate::frontend::dialogs::{SHARED_HOSTS, chip_name};
 use argus_core::actions::Priority;
@@ -113,6 +115,7 @@ impl Desktop {
                 this.change_rule(&id, |rule| rule.efficiency = None, cx)
             })
         };
+        #[cfg(not(target_os = "linux"))]
         let cards = [
             self.rule_card(
                 "priority",
@@ -161,6 +164,35 @@ impl Desktop {
                 cx,
             ),
         ];
+        #[cfg(target_os = "linux")]
+        let cards = {
+            let _ = (keep, toggles);
+            [
+                self.rule_card(
+                    "priority",
+                    "GaugeIcon",
+                    label("settings.rules.cpu"),
+                    None,
+                    level_choices(&PRIORITIES, rule.priority, &rule.id, |rule, to| {
+                        rule.priority = to
+                    }),
+                    caution,
+                    cx,
+                ),
+                self.rule_cores_card(window, cx),
+                self.rule_card(
+                    "io",
+                    "DiskIcon",
+                    label("processes.menu.ioPriority"),
+                    Some(label("settings.rules.io")),
+                    level_choices(IO_PRIORITIES, rule.io_priority, &rule.id, |rule, to| {
+                        rule.io_priority = to
+                    }),
+                    None,
+                    cx,
+                ),
+            ]
+        };
         let stretch = bounce::Stretch::inside();
         let scroll = self.rules.editor_scroll.clone();
         bounce::bouncing(
@@ -474,7 +506,11 @@ impl Desktop {
     ) -> AnyElement {
         let p = self.nav.palette;
         let means = open.picker.means();
-        let means_choices: Vec<_> = [(Means::Sets, "sets"), (Means::Affinity, "affinity")]
+        #[cfg(target_os = "linux")]
+        let means_list = [(Means::Affinity, "affinity")];
+        #[cfg(not(target_os = "linux"))]
+        let means_list = [(Means::Sets, "sets"), (Means::Affinity, "affinity")];
+        let means_choices: Vec<_> = means_list
             .into_iter()
             .map(|(to, key)| {
                 let name = label(&format!("processes.cores.{key}.name"));

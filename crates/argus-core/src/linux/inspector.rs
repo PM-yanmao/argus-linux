@@ -208,6 +208,36 @@ fn read_context_switches(pid: u32, tid: u32) -> u32 {
     total.min(u32::MAX as u64) as u32
 }
 
+fn map_wchan(wchan: &str) -> u32 {
+    let w = wchan.trim();
+    if w.is_empty() || w == "0" {
+        return 0; // Executive / running
+    }
+    if w.contains("nanosleep") || w.contains("hrtimeout") || w.contains("schedule_timeout") {
+        31 // DelayExecution
+    } else if w.contains("io_schedule") || w.contains("folio_wait") || w.contains("wait_on_page") {
+        2 // WrPageIn
+    } else if w.contains("futex")
+        || w.contains("poll")
+        || w.contains("select")
+        || w.contains("pipe_")
+        || w.contains("skb_wait")
+        || w.contains("unix_stream")
+        || w.contains("do_wait")
+        || w.contains("wait_woken")
+    {
+        6 // UserRequest
+    } else {
+        0
+    }
+}
+
+fn read_wait_reason(pid: u32, tid: u32) -> u32 {
+    fs::read_to_string(format!("/proc/{pid}/task/{tid}/wchan"))
+        .map(|s| map_wchan(&s))
+        .unwrap_or(0)
+}
+
 fn query_threads(pid: u32) -> Result<(Vec<Entry>, bool), ActionError> {
     let dir = fs::read_dir(format!("/proc/{pid}/task")).map_err(map_io_err)?;
     let tck = clk_tck().max(1);
@@ -248,7 +278,7 @@ fn query_threads(pid: u32) -> Result<(Vec<Entry>, bool), ActionError> {
             start: 0,
             priority: stat.priority,
             state,
-            wait_reason: 0,
+            wait_reason: read_wait_reason(pid, tid),
             cpu_ms,
             switches,
         });
@@ -350,5 +380,15 @@ mod tests {
         ));
         assert!(is_module_mapping("r--p", "/usr/lib/libc.so.6", None));
         assert!(is_module_mapping("r--p", "/usr/bin/app", Some("/usr/bin/app")));
+    }
+
+    #[test]
+    fn maps_linux_wchan_wait_reasons() {
+        assert_eq!(map_wchan("0"), 0);
+        assert_eq!(map_wchan(""), 0);
+        assert_eq!(map_wchan("hrtimer_nanosleep"), 31);
+        assert_eq!(map_wchan("io_schedule"), 2);
+        assert_eq!(map_wchan("futex_wait_queue_me"), 6);
+        assert_eq!(map_wchan("do_sys_poll"), 6);
     }
 }

@@ -489,7 +489,10 @@ impl Desktop {
             Some(Err(unfit)) => Some(*unfit),
             _ => None,
         };
-        let picker = Picker::new(Layout::clone(&layout), limits.and_then(Result::ok));
+        #[allow(unused_mut)]
+        let mut picker = Picker::new(Layout::clone(&layout), limits.and_then(Result::ok));
+        #[cfg(target_os = "linux")]
+        picker.set_means(argus_view_logic::cores::Means::Affinity);
         let text = picker.text();
         let numbers = cx.new(|cx| {
             let mut state = InputState::new(window, cx);

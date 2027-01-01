@@ -566,11 +566,16 @@ impl Desktop {
     }
 
     /// How the desktop's window behaves, as chips on its card.
-    fn window_chips(&self, cx: &mut Context<Self>) -> [AnyElement; 3] {
+    fn window_chips(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let desktop = &self.held.settings.desktop_monitor;
         type Patch = fn(bool) -> DesktopMonitorPatch;
-        let chips: [(&str, &str, &str, bool, Patch); 3] = [
-            (
+        let mut chips: Vec<(&str, &str, &str, bool, Patch)> = Vec::new();
+        #[cfg(not(target_os = "linux"))]
+        let show_topmost = true;
+        #[cfg(target_os = "linux")]
+        let show_topmost = std::env::var_os("WAYLAND_DISPLAY").is_none();
+        if show_topmost {
+            chips.push((
                 "desktopTopmost",
                 "PinIcon",
                 "topmost",
@@ -579,44 +584,48 @@ impl Desktop {
                     topmost: Some(on),
                     ..Default::default()
                 },
-            ),
-            (
-                "desktopLocked",
-                "LockIcon",
-                "locked",
-                desktop.locked,
-                |on| DesktopMonitorPatch {
-                    locked: Some(on),
-                    ..Default::default()
-                },
-            ),
-            (
-                "desktopClickThrough",
-                "PointerIcon",
-                "clickThrough",
-                desktop.click_through,
-                |on| DesktopMonitorPatch {
-                    click_through: Some(on),
-                    ..Default::default()
-                },
-            ),
-        ];
-        chips.map(|(id, glyph, texts, on, patch)| {
-            let tip = (texts == "clickThrough")
-                .then(|| SharedString::from(label("components.desktop.clickThrough.desc")));
-            let name = label(&format!("components.desktop.{texts}.title"));
-            self.toggle_chip(id, [glyph; 2], name, on)
-                .when_some(tip, |chip, tip| {
-                    chip.tooltip(move |window, cx| {
-                        widgets::wrapping_tooltip(tip.clone(), px(280.), window, cx)
+            ));
+        }
+        chips.push((
+            "desktopLocked",
+            "LockIcon",
+            "locked",
+            desktop.locked,
+            |on| DesktopMonitorPatch {
+                locked: Some(on),
+                ..Default::default()
+            },
+        ));
+        #[cfg(not(target_os = "linux"))]
+        chips.push((
+            "desktopClickThrough",
+            "PointerIcon",
+            "clickThrough",
+            desktop.click_through,
+            |on| DesktopMonitorPatch {
+                click_through: Some(on),
+                ..Default::default()
+            },
+        ));
+        chips
+            .into_iter()
+            .map(|(id, glyph, texts, on, patch)| {
+                let tip = (texts == "clickThrough")
+                    .then(|| SharedString::from(label("components.desktop.clickThrough.desc")));
+                let name = label(&format!("components.desktop.{texts}.title"));
+                self.toggle_chip(id, [glyph; 2], name, on)
+                    .when_some(tip, |chip, tip| {
+                        chip.tooltip(move |window, cx| {
+                            widgets::wrapping_tooltip(tip.clone(), px(280.), window, cx)
+                        })
                     })
-                })
-                .child(anchor_probe(id, self.nav.anchors.clone()))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.change_monitor(MonitorPatch::Desktop(patch(!on)), window, cx);
-                }))
-                .into_any_element()
-        })
+                    .child(anchor_probe(id, self.nav.anchors.clone()))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.change_monitor(MonitorPatch::Desktop(patch(!on)), window, cx);
+                    }))
+                    .into_any_element()
+            })
+            .collect()
     }
 
     /// The top of the desktop's monitor over a desktop.

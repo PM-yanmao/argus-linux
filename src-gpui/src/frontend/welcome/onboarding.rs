@@ -444,6 +444,9 @@ impl Desktop {
         let mut body = div().flex().flex_col().gap(px(12.));
         match section {
             "welcome" => {
+                #[cfg(target_os = "linux")]
+                let portable: Option<AnyElement> = None;
+                #[cfg(not(target_os = "linux"))]
                 let portable = self.portable().then(|| self.onboarding_portable());
                 // The hundred dots form the A, then chart the recent CPU loads.
                 // A portable copy's note takes its room from the mark, which

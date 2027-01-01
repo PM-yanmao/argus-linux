@@ -89,10 +89,18 @@ pub(super) fn named(layout: &Layout, numbers: &[usize]) -> String {
 /// What a menu's choice changes. Every core stands for no limit by either
 /// means; a part of the processor is kept to by CPU Sets.
 fn quick(layout: &Layout, preset: &Preset) -> CoreChange {
-    let sets = layout.processors(preset.threads.iter().copied());
+    let selected = layout.processors(preset.threads.iter().copied());
+    #[cfg(target_os = "linux")]
+    {
+        return CoreChange {
+            affinity: Some(selected),
+            sets: None,
+        };
+    }
+    #[cfg(not(target_os = "linux"))]
     CoreChange {
-        affinity: sets.is_empty().then(Processors::default),
-        sets: Some(sets),
+        affinity: selected.is_empty().then(Processors::default),
+        sets: Some(selected),
     }
 }
 

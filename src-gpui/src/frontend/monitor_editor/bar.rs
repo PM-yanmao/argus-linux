@@ -208,7 +208,14 @@ impl Desktop {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> (Vec<AnyElement>, Vec<AnyElement>) {
-        let monitor = &self.held.settings.taskbar_monitor;
+        #[cfg(target_os = "linux")]
+        {
+            let _ = (window, cx);
+            return (Vec::new(), Vec::new());
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let monitor = &self.held.settings.taskbar_monitor;
         let choices = display_choices(&monitor.display, true);
         let chosen = choices.iter().position(|(key, _)| *key == monitor.display);
         let (keys, names): (Vec<_>, Vec<_>) = choices.into_iter().unzip();
@@ -275,8 +282,9 @@ impl Desktop {
             offset,
             self.editor_row(label("components.editor.place.drag"), None, vec![adjust]),
         ];
-        let place = self.editor_card(None, place);
-        let distance = self.editor_card(None, distance);
-        (vec![place, distance], vec![self.bar_card_card(window, cx)])
+            let place = self.editor_card(None, place);
+            let distance = self.editor_card(None, distance);
+            (vec![place, distance], vec![self.bar_card_card(window, cx)])
+        }
     }
 }

@@ -7,7 +7,7 @@ use std::path::Path;
 use crate::details::{Architecture, PriorityClass, ProcessDetails};
 use crate::identity::ProcessBirthMs;
 
-fn format_cmdline(bytes: &[u8]) -> Option<String> {
+pub(super) fn format_cmdline(bytes: &[u8]) -> Option<String> {
     if bytes.is_empty() {
         return None;
     }
@@ -94,7 +94,7 @@ fn read_policy_and_nice(stat_text: &str) -> Option<(Option<u64>, i64)> {
     Some((policy, nice))
 }
 
-fn read_elf_arch(path: &Path) -> Option<Architecture> {
+pub(super) fn read_elf_arch(path: &Path) -> Option<Architecture> {
     let mut file = File::open(path).ok()?;
     let mut header = [0u8; 20];
     let n = file.read(&mut header).ok()?;

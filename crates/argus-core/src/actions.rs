@@ -328,9 +328,15 @@ pub fn set_cores(
     create_time: crate::identity::ProcessBirthMs,
     change: &CoreChange,
 ) -> Result<CoreLimits, ActionError> {
+    let affinity = change
+        .affinity
+        .as_ref()
+        .or(change.sets.as_ref())
+        .cloned()
+        .unwrap_or_default();
     let limits = CoreLimits {
-        affinity: change.affinity.clone().unwrap_or_default(),
-        sets: change.sets.clone().unwrap_or_default(),
+        affinity,
+        sets: crate::process::Processors::default(),
     };
     crate::linux::actions::verify(pid, create_time)?;
     crate::linux::actions::set_affinity(pid, &limits)?;

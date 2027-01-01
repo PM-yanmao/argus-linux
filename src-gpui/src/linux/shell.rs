@@ -89,9 +89,16 @@ pub(crate) mod desk {
     pub(crate) fn monitor_rect() -> Option<[i32; 4]> {
         *RECT.lock().unwrap()
     }
-    pub(crate) fn set_look(_look: &crate::settings::DesktopMonitor) {}
+    static LAST_HWND: std::sync::Mutex<Option<isize>> = std::sync::Mutex::new(None);
+    pub(crate) fn set_look(look: &crate::settings::DesktopMonitor) {
+        if let Some(hwnd) = *LAST_HWND.lock().unwrap() {
+            let _ = crate::activation::keep_on_top(hwnd, look.topmost);
+        }
+    }
     pub(crate) fn update_readings(_snapshot: &Snapshot) {}
-    pub(crate) fn hide() {}
+    pub(crate) fn hide() {
+        *LAST_HWND.lock().unwrap() = None;
+    }
     pub(crate) fn show(
         _hwnd: WindowHandle,
         _settings: &crate::settings::DesktopMonitor,
@@ -105,6 +112,7 @@ pub(crate) mod desk {
             && w > 0
             && let Ok((c, _)) = x11rb::connect(None)
         {
+            *LAST_HWND.lock().unwrap() = Some(_hwnd.0);
             use x11rb::protocol::xproto::{ConfigureWindowAux, ConnectionExt};
             if let Ok(cookie) = c.configure_window(w, &ConfigureWindowAux::new().x(_x).y(_y)) {
                 let _ = cookie.check();
@@ -197,7 +205,47 @@ pub(crate) mod displays {
     }
 
     pub(crate) fn displays() -> Vec<Display> {
-        Vec::new()
+        let mut out = Vec::new();
+        let Ok(entries) = std::fs::read_dir("/sys/class/drm") else {
+            return out;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if !name.starts_with("card") || !name.contains('-') {
+                continue;
+            }
+            let path = entry.path();
+            let status = std::fs::read_to_string(path.join("status")).unwrap_or_default();
+            if status.trim() != "connected" {
+                continue;
+            }
+            let connector = name
+                .split_once('-')
+                .map(|(_, c)| c.to_owned())
+                .unwrap_or_else(|| name.clone());
+            let (w, h) = std::fs::read_to_string(path.join("modes"))
+                .ok()
+                .and_then(|text| {
+                    let first = text.lines().next()?.trim();
+                    let (ws, hs) = first.split_once('x')?;
+                    let w = ws.parse::<i32>().ok()?;
+                    let h = hs.parse::<i32>().ok()?;
+                    (w > 0 && h > 0).then_some((w, h))
+                })
+                .unwrap_or((1920, 1080));
+            let is_builtin = connector.starts_with("eDP") || connector.starts_with("LVDS");
+            out.push(Display {
+                key: connector.clone(),
+                name: connector,
+                primary: is_builtin,
+                rect: [0, 0, w, h],
+            });
+        }
+        out.sort_by(|a, b| (!a.primary, &a.key).cmp(&(!b.primary, &b.key)));
+        if !out.is_empty() && !out.iter().any(|d| d.primary) {
+            out[0].primary = true;
+        }
+        out
     }
 
     pub(crate) fn set_test(_displays: Option<Vec<Display>>) {}
@@ -237,7 +285,13 @@ pub(crate) mod taskbar {
         ENABLED.store(on, std::sync::atomic::Ordering::Release);
     }
     pub(crate) fn supported() -> bool {
-        std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_some()
+        if std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_none() {
+            return false;
+        }
+        std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|v| {
+            v.split(':')
+                .any(|d| d.eq_ignore_ascii_case("KDE") || d.eq_ignore_ascii_case("GNOME"))
+        })
     }
     pub(crate) fn on() -> bool {
         ENABLED.load(std::sync::atomic::Ordering::Acquire)
