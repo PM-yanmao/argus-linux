@@ -3,6 +3,7 @@
   "description": "開啟應用程式、資料夾或文件，亦可輸入啟動參數。",
   "command": "開啟",
   "placeholder": "explorer.exe 或程式路徑",
+  "linuxPlaceholder": "輸入指令或程式路徑",
   "browse": "瀏覽…",
   "administrator": "以系統管理員身分執行",
   "administratorHint": "啟動前需經 Windows 授權。",

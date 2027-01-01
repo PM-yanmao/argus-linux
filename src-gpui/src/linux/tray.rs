@@ -12,7 +12,7 @@ use argus_core::{Snapshot, i18n};
 use zbus::object_server::SignalEmitter;
 use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
 
-use crate::native_runtime::{Host, HostEvent, RestoredInfo};
+use crate::native_runtime::Host;
 
 const ICON_ICO: &[u8] = include_bytes!("../../../resources/icons/icon.ico");
 const ICON_PNG_32: &[u8] = include_bytes!("../../../resources/icons/32x32.png");
@@ -67,6 +67,10 @@ fn extract_ico_png(target_size: u16) -> Option<&'static [u8]> {
 /// Wayland/X11 taskbars and docks (KDE Plasma, GNOME, etc.) display the crisp
 /// Argus icon instead of a blank SVG tile.
 pub(crate) fn ensure_desktop_integration() {
+    // A user entry with the same desktop ID shadows the installed package.
+    if cfg!(debug_assertions) || argus_core::privilege::is_elevated() {
+        return;
+    }
     if let Ok(exe) = std::env::current_exe()
         && (exe == std::path::Path::new("/usr/bin/argus-taskmanager")
             || exe == std::path::Path::new("/usr/bin/argus"))
@@ -190,7 +194,7 @@ fn decode_argb32_pixmap() -> Vec<(i32, i32, Vec<u8>)> {
 
 #[derive(Clone)]
 struct TrayShared {
-    host: Host,
+    host: Target,
     tooltip: Arc<Mutex<String>>,
     pixmap: Vec<(i32, i32, Vec<u8>)>,
     revision: Arc<Mutex<u32>>,
@@ -272,7 +276,45 @@ fn tray_slot() -> &'static Mutex<Option<TrayHandle>> {
     TRAY.get_or_init(|| Mutex::new(None))
 }
 
+#[derive(Clone)]
+pub(super) enum Target {
+    Local(Host),
+    Bridge(Arc<Mutex<crate::settings::Settings>>),
+}
+
+impl Target {
+    fn settings(&self) -> crate::settings::Settings {
+        match self {
+            Self::Local(host) => host.settings().get(),
+            Self::Bridge(cfg) => cfg.lock().unwrap().clone(),
+        }
+    }
+    fn activate(&self, quit: bool) {
+        match self {
+            Self::Local(host) if quit => host.exit(0),
+            Self::Local(host) => super::show_main(host),
+            Self::Bridge(_) => super::bridge::request(quit),
+        }
+    }
+}
+
+pub(super) fn remote_ready(ready: bool) {
+    RESIDENT.lock().unwrap().available(ready);
+}
+
+pub(super) fn sample(sample: reading::Sample) {
+    if let Some(handle) = tray_slot().lock().unwrap().as_ref() {
+        let _ = handle.tx.try_send(TrayMsg::Sample(sample));
+    }
+}
+
 pub(crate) fn start(host: &Host) {
+    if !argus_core::privilege::is_elevated() {
+        start_target(Target::Local(host.clone()));
+    }
+}
+
+pub(super) fn start_target(host: Target) {
     if RUNNING.swap(true, Ordering::SeqCst) {
         return;
     }
@@ -284,7 +326,6 @@ pub(crate) fn start(host: &Host) {
             last_reading: Mutex::new(None),
         });
     }
-    let host = host.clone();
     let _ = std::thread::Builder::new()
         .name("argus-linux-tray".into())
         .spawn(move || {
@@ -297,7 +338,7 @@ pub(crate) fn start(host: &Host) {
 #[path = "live_icon.rs"]
 mod live_icon;
 #[path = "../shell/tray/reading.rs"]
-mod reading;
+pub(super) mod reading;
 static ICON: Mutex<Vec<u8>> = Mutex::new(Vec::new());
 pub(crate) fn update_reading(snapshot: &Snapshot) {
     let slot = tray_slot().lock().unwrap();
@@ -378,7 +419,7 @@ impl StatusNotifierItem {
 
     #[zbus(property)]
     fn status(&self) -> &'static str {
-        if self.shared.host.settings().get().tray_visible {
+        if self.shared.host.settings().tray_visible {
             "Active"
         } else {
             "Passive"
@@ -434,17 +475,11 @@ impl StatusNotifierItem {
     }
 
     fn activate(&self, _x: i32, _y: i32) {
-        self.shared.host.emit(HostEvent::Restored(RestoredInfo {
-            from: "tray".to_owned(),
-            ..Default::default()
-        }));
+        self.shared.host.activate(false);
     }
 
     fn secondary_activate(&self, _x: i32, _y: i32) {
-        self.shared.host.emit(HostEvent::Restored(RestoredInfo {
-            from: "tray".to_owned(),
-            ..Default::default()
-        }));
+        self.shared.host.activate(false);
     }
 
     fn context_menu(&self, _x: i32, _y: i32) {}
@@ -591,13 +626,10 @@ impl DbusMenu {
         }
         match id {
             1 => {
-                self.shared.host.emit(HostEvent::Restored(RestoredInfo {
-                    from: "tray".to_owned(),
-                    ..Default::default()
-                }));
+                self.shared.host.activate(false);
             }
             3 => {
-                self.shared.host.exit(0);
+                self.shared.host.activate(true);
             }
             _ => {}
         }
@@ -675,7 +707,7 @@ async fn watcher_owner(conn: &zbus::Connection) -> Option<String> {
     reply.body().deserialize().ok()
 }
 
-async fn run_tray(host: Host, rx: smol::channel::Receiver<TrayMsg>) {
+async fn run_tray(host: Target, rx: smol::channel::Receiver<TrayMsg>) {
     let conn = match zbus::Connection::session().await {
         Ok(c) => c,
         Err(e) => {
@@ -721,7 +753,7 @@ async fn run_tray(host: Host, rx: smol::channel::Receiver<TrayMsg>) {
     let mut pending = None;
     ICON.lock().unwrap().clear();
     loop {
-        if let Some(pixels) = live.update(&shared.host.settings().get(), pending.take()) {
+        if let Some(pixels) = live.update(&shared.host.settings(), pending.take()) {
             *ICON.lock().unwrap() = pixels;
             if let Ok(iface) = conn
                 .object_server()

@@ -558,7 +558,11 @@ impl Desktop {
                                                                 widgets::input(input)
                                                                     .font_family(theme::mono_font())
                                                                     .readonly(pending),
-                                                                label("tasks.placeholder").into(),
+                                                                if cfg!(target_os = "linux") {
+                                                                    label("tasks.linuxPlaceholder")
+                                                                } else {
+                                                                    label("tasks.placeholder")
+                                                                }.into(),
                                                                 !pending,
                                                                 window,
                                                                 cx,

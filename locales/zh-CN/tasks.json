@@ -3,6 +3,7 @@
   "description": "打开应用、文件夹或文档，也可输入启动参数。",
   "command": "打开",
   "placeholder": "explorer.exe 或程序路径",
+  "linuxPlaceholder": "输入命令或程序路径",
   "browse": "浏览…",
   "administrator": "以管理员身份运行",
   "administratorHint": "启动前需经系统管理员授权。",

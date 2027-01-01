@@ -3,6 +3,7 @@
   "description": "Open an app, folder or document. Startup arguments are supported.",
   "command": "Open",
   "placeholder": "explorer.exe or an app path",
+  "linuxPlaceholder": "Enter a command or application path",
   "browse": "Browse…",
   "administrator": "Run as administrator",
   "administratorHint": "System administrator authorization is required before launch.",

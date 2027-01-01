@@ -3,6 +3,7 @@
   "description": "Ouvrez une application, un dossier ou un document. Les arguments de démarrage sont pris en charge.",
   "command": "Ouvrir",
   "placeholder": "explorer.exe ou un chemin d’accès à une application",
+  "linuxPlaceholder": "Saisissez une commande ou le chemin d’une application",
   "browse": "Parcourir…",
   "administrator": "Exécuter en tant qu’administrateur",
   "administratorHint": "Une autorisation Windows est requise avant le lancement.",

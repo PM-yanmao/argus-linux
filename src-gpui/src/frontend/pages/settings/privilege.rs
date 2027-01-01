@@ -1102,10 +1102,13 @@ impl Desktop {
         } else {
             "muted"
         };
-        let note_text = if is_zh {
-            "在标准权限下控制 systemd 服务也会自动弹出 pkexec 授权对话框；也可以在终端使用 sudo -E argus-taskmanager 直接启动。"
-        } else {
-            "Controlling systemd services automatically prompts via pkexec under standard rights. You can also launch from a terminal with sudo -E argus-taskmanager."
+        let note_text = match (elevated, crate::shell::bridge::connected(), is_zh) {
+            (false, _, true) => "从这里提权后，主程序以管理员身份运行，托盘和小组件仍由当前用户运行。",
+            (false, _, false) => "Restart here to run Argus as root while keeping the tray and widgets in your user session.",
+            (true, true, true) => "已连接普通用户的桌面会话。托盘和小组件不使用管理员权限。",
+            (true, true, false) => "Connected to the user session. The tray and widgets run without root privileges.",
+            (true, false, true) => "未连接普通用户的桌面会话。请用普通用户启动 Argus，再从这里提权。",
+            (true, false, false) => "No user session connected. Start Argus as a regular user and restart as root here.",
         };
         let note = div().child(note_text).into_any_element();
         let error = self

@@ -3,6 +3,7 @@
   "description": "アプリ、フォルダー、またはドキュメントを開きます。起動引数がサポートされています。",
   "command": "開く",
   "placeholder": "explorer.exe またはアプリのパス",
+  "linuxPlaceholder": "コマンドまたはアプリのパスを入力",
   "browse": "参照…",
   "administrator": "管理者として実行",
   "administratorHint": "起動には Windows の承認が必要です。",

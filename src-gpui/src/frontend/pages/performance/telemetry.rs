@@ -559,8 +559,50 @@ impl Desktop {
             }
         }
 
+        #[cfg(target_os = "linux")]
+        if let Some(raw) = &hw.cpu_sensors {
+            for (suffix, id, title) in [
+                ("Thermal", "linux-throttle", "performance.cpu.thermalThrottle"),
+                ("MHz", "linux-clocks", "performance.cpu.speed"),
+                ("Peak W", "linux-peak", "performance.gpu.powerLimit"),
+                ("%", "linux-residency", "performance.cpu.idleTitle"),
+            ] {
+                let keys = raw.linux_counters.iter()
+                    .flat_map(|(_, values)| values.keys())
+                    .filter(|key| key.starts_with(suffix) || key.ends_with(suffix))
+                    .collect::<std::collections::BTreeSet<_>>();
+                if keys.is_empty() {
+                    continue;
+                }
+                let mut head = vec![self.head_cell("CPU / PKG".into(), None)];
+                head.extend(keys.iter().map(|key| {
+                    match key.as_str() {
+                        "Base MHz" => self.head_cell(label("performance.cpu.baseSpeed"), Some("MHz")),
+                        "Avg MHz" => self.head_cell(label("performance.cpu.metrics.averageMhz"), Some("MHz")),
+                        _ => self.head_cell(key.trim_start_matches("Thermal ").to_owned(), None),
+                    }
+                }));
+                let rows = raw.linux_counters.iter().filter_map(|(name, values)| {
+                    if !keys.iter().any(|k| values.contains_key(*k)) {
+                        return None;
+                    }
+                    let mut row = vec![plain(name.clone())];
+                    row.extend(keys.iter().map(|key| {
+                        plain(reading(values.get(*key).copied(), if matches!(suffix, "%" | "Peak W") { 1 } else { 0 }))
+                    }));
+                    Some(row)
+                }).collect();
+                let summary = (suffix == "Thermal").then(|| label("performance.cpu.limitHistoryHint"));
+                cards.push(self.card(label(title), None, summary, false, self.sensor_table(id, head, rows, cx)));
+            }
+        }
         let idle = &hw.cpu_idle;
-        if let Some(summary) = self.idle_summary(sensors, idle) {
+        #[cfg(target_os = "linux")]
+        let detailed_idle = hw.cpu_sensors.as_ref().is_some_and(|s| s.linux_counters.iter()
+            .any(|(_, values)| values.keys().any(|k| k.starts_with("OS "))));
+        #[cfg(not(target_os = "linux"))]
+        let detailed_idle = false;
+        if !detailed_idle && let Some(summary) = self.idle_summary(sensors, idle) {
             cards.push(self.card(
                 label("performance.cpu.idleTitle"),
                 None,
@@ -758,6 +800,7 @@ impl Desktop {
                         argus_core::hardware::CpuSensorSource::Svi2 => "SVI2",
                         argus_core::hardware::CpuSensorSource::Svi3 => "SVI3",
                         argus_core::hardware::CpuSensorSource::Msr => "MSR",
+                        argus_core::hardware::CpuSensorSource::Sysfs => "sysfs",
                     };
                     let tip = tr!("performance.cpu.source", source = source);
                     readings.push(

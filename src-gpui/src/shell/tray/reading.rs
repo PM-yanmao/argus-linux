@@ -9,6 +9,7 @@ use argus_view_logic::status::used_percent;
 
 use crate::settings::{Thresholds, TrayMetric};
 
+#[cfg_attr(target_os = "linux", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Default)]
 pub(in crate::shell) struct Sample {
     cpu: Option<f64>,

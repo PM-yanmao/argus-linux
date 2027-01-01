@@ -111,10 +111,20 @@ impl Desktop {
         for (key, value, digits, unit) in [
             (
                 "coreClock",
-                gpu.clock_mhz.filter(|_| d.effective_mhz.is_some()),
+                gpu.clock_mhz.filter(|_| cfg!(target_os = "linux") || d.effective_mhz.is_some()),
                 1,
                 "MHz",
             ),
+            #[cfg(target_os = "linux")]
+            ("coreVoltage", gpu.voltage_mv.map(|v| v as f32 / 1000.), 3, "V"),
+            #[cfg(target_os = "linux")]
+            ("coreVid", gpu.core_vid_mv.map(|v| v as f32 / 1000.), 3, "V"),
+            #[cfg(target_os = "linux")]
+            ("memoryClock", gpu.memory_clock_mhz, 1, "MHz"),
+            #[cfg(target_os = "linux")]
+            ("gtActivity", gpu.integrated_sensors.as_ref().and_then(|s| s.gt_activity_percent), 1, "%"),
+            #[cfg(target_os = "linux")]
+            ("mediaActivity", gpu.integrated_sensors.as_ref().and_then(|s| s.media_activity_percent), 1, "%"),
             ("effective", d.effective_mhz, 1, "MHz"),
             ("vramVoltage", d.memory_mv.map(|mv| mv / 1000.), 3, "V"),
             ("activity", d.memory_activity, 1, "%"),
@@ -170,7 +180,7 @@ impl Desktop {
             (
                 "temperature",
                 gpu.temperature
-                    .filter(|_| d.hotspot_c.is_some() || d.thermal_margin_c.is_some()),
+                    .filter(|_| cfg!(target_os = "linux") || d.hotspot_c.is_some() || d.thermal_margin_c.is_some()),
             ),
             ("hotspot", d.hotspot_c),
             ("vramTemp", d.memory_c),
@@ -183,7 +193,7 @@ impl Desktop {
                 thermal.push(reading(key, v, 1, "°C"))
             }
         }
-        if let Some(rpm) = gpu.fan_rpm.filter(|_| d.fan_percent.is_some()) {
+        if let Some(rpm) = gpu.fan_rpm.filter(|_| cfg!(target_os = "linux") || d.fan_percent.is_some()) {
             thermal.push(reading("fan", rpm as f32, 0, "RPM"))
         }
         if let Some(pct) = d.fan_percent {

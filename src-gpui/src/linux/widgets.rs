@@ -29,7 +29,12 @@ pub(crate) fn vertical() -> bool {
 
 trait PanelBackend: Send + 'static {
     fn install(&self) -> std::io::Result<()>;
-    async fn place(&self, conn: &zbus::Connection, enabled: bool) -> zbus::Result<bool>;
+    async fn place(
+        &self,
+        conn: &zbus::Connection,
+        panel: bool,
+        desktop: bool,
+    ) -> zbus::Result<(bool, bool)>;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,7 +64,10 @@ fn backend() -> Option<Backend> {
 }
 
 pub(crate) fn supported() -> bool {
-    backend().is_some() && !argus_core::privilege::is_elevated()
+    if argus_core::privilege::is_elevated() {
+        return super::bridge::widgets_available();
+    }
+    backend().is_some()
 }
 
 /// Desktop windows use GPUI. Only opt in to layer-shell on known compositors.
@@ -71,7 +79,9 @@ pub(crate) fn use_layer_shell() -> bool {
 }
 
 pub(crate) fn panel_supported() -> bool {
-    supported() && std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_some_and(|v| !v.is_empty())
+    supported()
+        && (super::bridge::widgets_available()
+            || std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_some_and(|v| !v.is_empty()))
 }
 
 pub(crate) fn panel() -> bool {
@@ -92,7 +102,7 @@ impl Monitor {
     }
 }
 
-fn items(
+pub(super) fn items(
     host: &Host,
     cfg: &Settings,
     recent: &mut [Recent; 2],
@@ -379,29 +389,58 @@ fn items(
     json!({"desktop":desktop,"panel":panel}).to_string()
 }
 
+pub(super) fn status() -> (bool, bool, i32) {
+    let (vertical, size) = *PANEL_SIZE.lock().unwrap();
+    (panel(), vertical, size)
+}
+
+pub(super) fn remote_status(active: bool, vertical: bool, thickness: i32) {
+    PANEL.store(active, Ordering::Release);
+    *PANEL_SIZE.lock().unwrap() = (
+        vertical,
+        thickness.clamp(if vertical { 32 } else { 16 }, 128),
+    );
+}
+
+pub(super) struct Display {
+    pub panel: bool,
+    pub desktop: bool,
+    pub payload: String,
+}
+
+enum Feed {
+    Local(Host),
+    Remote(smol::channel::Receiver<Display>),
+}
+
 pub(crate) fn start(host: &Host) {
-    if !panel_supported() {
-        return;
-    }
-    match backend() {
-        Some(Backend::Plasma) => start_panel(host, kde::Plasma),
-        None => {}
+    if argus_core::privilege::is_elevated() {
+        super::bridge::publish(host);
+    } else if panel_supported() {
+        start_panel(Feed::Local(host.clone()));
     }
 }
 
-fn start_panel(host: &Host, backend: impl PanelBackend) {
-    let host = host.clone();
+pub(super) fn remote() -> Option<smol::channel::Sender<Display>> {
+    if argus_core::privilege::is_elevated() || !panel_supported() {
+        return None;
+    }
+    let (tx, rx) = smol::channel::bounded(1);
+    start_panel(Feed::Remote(rx));
+    Some(tx)
+}
+
+fn start_panel(feed: Feed) {
     let _ = std::thread::Builder::new()
         .name("argus-widgets".into())
         .spawn(move || {
-            if smol::block_on(run(host, backend)).is_err() {
+            if smol::block_on(run(feed, kde::Plasma)).is_err() {
                 argus_core::diagnostics::warn("native widgets", "session bus unavailable");
             }
-
             PANEL.store(false, Ordering::Release);
         });
 }
-async fn run(host: Host, backend: impl PanelBackend) -> zbus::Result<()> {
+async fn run(feed: Feed, backend: impl PanelBackend) -> zbus::Result<()> {
     let conn = zbus::connection::Builder::session()?
         .name(NAME)?
         .serve_at("/Monitor", Monitor)?
@@ -411,21 +450,47 @@ async fn run(host: Host, backend: impl PanelBackend) -> zbus::Result<()> {
         .object_server()
         .interface::<_, Monitor>("/Monitor")
         .await?;
-    let mut last = false;
+    let mut last = (false, false);
     let mut recent = Default::default();
     let mut panel_history: HashMap<String, VecDeque<f32>> = HashMap::new();
     let mut installed = false;
     let mut retries = 0;
-    while host.exit_code().is_none() {
-        let cfg = host.settings().get();
-        let wanted = cfg.taskbar_monitor.enabled;
-        if wanted != last {
+    loop {
+        let Display {
+            panel: wanted,
+            desktop,
+            payload,
+        } = match &feed {
+            Feed::Local(host) => {
+                if host.exit_code().is_some() {
+                    break;
+                }
+                let cfg = host.settings().get();
+                let panel = cfg.taskbar_monitor.enabled;
+                let payload = if panel {
+                    items(host, &cfg, &mut recent, &mut panel_history)
+                } else {
+                    panel_history.clear();
+                    "{}".to_owned()
+                };
+                Display {
+                    panel,
+                    desktop: false,
+                    payload,
+                }
+            }
+            Feed::Remote(rx) => match rx.recv().await {
+                Ok(frame) => frame,
+                Err(_) => break,
+            },
+        };
+        if (wanted, desktop) != last {
             retries = 5;
-            last = wanted;
+            last = (wanted, desktop);
         }
         if retries > 0 {
             retries -= 1;
-            if wanted && !installed {
+            if (wanted || desktop) && !installed {
                 match backend.install() {
                     Ok(()) => installed = true,
                     Err(e) => argus_core::diagnostics::warn("widget install", &e.to_string()),
@@ -435,10 +500,10 @@ async fn run(host: Host, backend: impl PanelBackend) -> zbus::Result<()> {
                 PANEL.store(false, Ordering::Release);
             }
             if installed {
-                match backend.place(&conn, wanted).await {
-                    Ok(active) => {
+                match backend.place(&conn, wanted, desktop).await {
+                    Ok((active, placed)) => {
                         PANEL.store(wanted && active, Ordering::Release);
-                        if !wanted || active {
+                        if (!wanted || active) && (!desktop || placed) {
                             retries = 0;
                         }
                     }
@@ -446,12 +511,6 @@ async fn run(host: Host, backend: impl PanelBackend) -> zbus::Result<()> {
                 }
             }
         }
-        let payload = if wanted {
-            items(&host, &cfg, &mut recent, &mut panel_history)
-        } else {
-            panel_history.clear();
-            "{}".to_owned()
-        };
         let changed = {
             let mut current = PAYLOAD.lock().unwrap();
             let changed = *current != payload;
@@ -465,7 +524,9 @@ async fn run(host: Host, backend: impl PanelBackend) -> zbus::Result<()> {
                 .payload_changed(iface.signal_emitter())
                 .await?;
         }
-        smol::Timer::after(Duration::from_millis(600)).await;
+        if matches!(&feed, Feed::Local(_)) {
+            smol::Timer::after(Duration::from_millis(600)).await;
+        }
     }
     Ok(())
 }

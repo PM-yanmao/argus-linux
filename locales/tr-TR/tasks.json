@@ -3,6 +3,7 @@
   "description": "Bir uygulama, klasör veya belge açın. Başlangıç bağımsız değişkenleri desteklenir.",
   "command": "Aç",
   "placeholder": "explorer.exe veya bir uygulama yolu",
+  "linuxPlaceholder": "Komut veya uygulama yolu girin",
   "browse": "Gözat…",
   "administrator": "Yönetici olarak çalıştır",
   "administratorHint": "Başlatmadan önce Windows yetkilendirmesi gerekir.",

@@ -3,6 +3,7 @@
   "description": "Aprire un'app, una cartella o un documento. Gli argomenti di avvio sono supportati.",
   "command": "Apri",
   "placeholder": "explorer.exe o il percorso di un'app",
+  "linuxPlaceholder": "Inserisci un comando o il percorso di un’app",
   "browse": "Sfoglia…",
   "administrator": "Esegui come amministratore",
   "administratorHint": "Prima dell'avvio è richiesta l'autorizzazione di Windows.",

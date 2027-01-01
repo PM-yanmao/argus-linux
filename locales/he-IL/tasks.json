@@ -3,6 +3,7 @@
   "description": "פתיחת אפליקציה, תיקייה או מסמך. ניתן להוסיף ארגומנטים להפעלה.",
   "command": "פתח",
   "placeholder": "explorer.exe או נתיב של אפליקציה",
+  "linuxPlaceholder": "הזן פקודה או נתיב ליישום",
   "browse": "עיון…",
   "administrator": "הפעל כמנהל מערכת",
   "administratorHint": "נדרש אישור של Windows לפני ההפעלה.",

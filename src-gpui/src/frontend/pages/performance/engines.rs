@@ -940,7 +940,7 @@ impl Desktop {
                 "performance.gpu.coreClock",
                 clock(mhz),
                 "MHz",
-                sensors.is_some().then_some("performance.gpu.clockHint"),
+                (cfg!(windows) && sensors.is_some()).then_some("performance.gpu.clockHint"),
             ));
         }
         if let Some(mhz) = gpu.memory_clock_mhz.map(f64::from) {
@@ -1055,7 +1055,7 @@ impl Desktop {
                 plain(label(&format!("performance.gpu.sources.{source}"))),
             ));
         }
-        let kernel_supported = gpu.kernel_sensor_supported;
+        let kernel_supported = cfg!(windows) && gpu.kernel_sensor_supported;
         let kernel_state = gpu.kernel_sensor_state.map(|s| s.as_str());
         if kernel_supported {
             rows.push((

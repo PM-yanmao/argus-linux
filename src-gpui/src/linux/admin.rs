@@ -15,6 +15,7 @@ const PRESERVED_ENV_VARS: &[&str] = &[
     "LC_ALL",
     "XDG_SESSION_TYPE",
     "XDG_CURRENT_DESKTOP",
+    "KDE_SESSION_VERSION",
     "QT_QPA_PLATFORM",
     "XDG_CONFIG_HOME",
     "XDG_DATA_HOME",
@@ -86,20 +87,27 @@ pub fn set_mode(
         Guided::new(msg, None)
     })?;
 
+    let bridge = crate::shell::bridge::prepare(&exe)
+        .map_err(|e| Guided::new(format!("Argus Desktop Bridge: {e}"), None))?;
     let env_args = collect_elevated_env();
-    let mut base_args = vec!["env".to_owned()];
+    let mut base_args = vec!["/usr/bin/env".to_owned()];
     base_args.extend(env_args);
-    base_args.push("setsid".to_owned());
+    base_args.push("/usr/bin/setsid".to_owned());
     base_args.push("-f".to_owned());
     base_args.push(exe.to_string_lossy().into_owned());
+    base_args.push(crate::shell::bridge::LINK_MODE.into());
     base_args.push("--page".to_owned());
     base_args.push("settings".to_owned());
 
-    // Redirect stdio to /dev/null so the `setsid -f` grandchild never keeps
-    // parent pipes open and deadlocks while waiting for the single-instance lock.
-    let pk_result = Command::new("pkexec")
+    // Only the private bridge endpoint survives the detached relaunch on fd 0.
+    let pk_result = Command::new("/usr/bin/pkexec")
+        .arg("--disable-internal-agent")
         .args(&base_args)
-        .stdin(Stdio::null())
+        .stdin(std::os::fd::OwnedFd::from(
+            bridge
+                .try_clone()
+                .map_err(|e| Guided::new(e.to_string(), None))?,
+        ))
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status();
@@ -108,9 +116,9 @@ pub fn set_mode(
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
             let mut sudo_args = vec!["-n".to_owned()];
             sudo_args.extend(base_args);
-            Command::new("sudo")
+            Command::new("/usr/bin/sudo")
                 .args(&sudo_args)
-                .stdin(Stdio::null())
+                .stdin(std::os::fd::OwnedFd::from(bridge))
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .status()
@@ -161,6 +169,7 @@ pub fn set_mode(
     }
 
     // Flush the reply and exit cleanly so the elevated instance can take over the lock.
+    crate::instance::shutdown(app);
     app.exit(0);
     let _ = std::thread::Builder::new()
         .name("argus-elevate-exit".into())

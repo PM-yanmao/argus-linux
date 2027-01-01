@@ -12,3 +12,6 @@ function argusPlace(container, enabled, tag) {
 }
 const candidates = panels();
 argusPlace(candidates.find(p => p.screen === 0) || candidates[0], PANEL_ENABLED, "panel");
+
+const screens = desktops();
+argusPlace(screens.find(d => d.screen === 0) || screens[0], DESKTOP_ENABLED, "desktop");

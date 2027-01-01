@@ -28,8 +28,13 @@ impl super::PanelBackend for Plasma {
         Ok(())
     }
 
-    // Only the panel flag varies. Never interpolate labels or process data.
-    async fn place(&self, conn: &zbus::Connection, panel: bool) -> zbus::Result<bool> {
+    // Only the placement flags vary. Never interpolate labels or process data.
+    async fn place(
+        &self,
+        conn: &zbus::Connection,
+        panel: bool,
+        desktop: bool,
+    ) -> zbus::Result<(bool, bool)> {
         let proxy = zbus::Proxy::new(
             conn,
             "org.kde.plasmashell",
@@ -37,8 +42,10 @@ impl super::PanelBackend for Plasma {
             "org.kde.PlasmaShell",
         )
         .await?;
-        let js = include_str!("place.js").replace("PANEL_ENABLED", &panel.to_string());
+        let js = include_str!("place.js")
+            .replace("PANEL_ENABLED", &panel.to_string())
+            .replace("DESKTOP_ENABLED", &desktop.to_string());
         let result: String = proxy.call("evaluateScript", &(js,)).await?;
-        Ok(result.contains("panel-ok"))
+        Ok((result.contains("panel-ok"), result.contains("desktop-ok")))
     }
 }

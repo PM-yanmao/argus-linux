@@ -12,7 +12,7 @@ struct Engine {
     prev: Option<(u64, u64)>,
 }
 
-fn open_event(kind: u32, cpu: i32, config: u64) -> io::Result<File> {
+pub(super) fn open_event(kind: u32, cpu: i32, config: u64) -> io::Result<File> {
     // perf_event_attr VER0: type, size, config, remaining fields zero.
     let mut attr = [0u64; 8];
     let mut header = [0u8; 8];
@@ -37,7 +37,7 @@ fn open_event(kind: u32, cpu: i32, config: u64) -> io::Result<File> {
     // SAFETY: a successful syscall transfers a fresh descriptor.
     Ok(unsafe { File::from_raw_fd(fd as i32) })
 }
-fn read_ticks(f: &mut File) -> io::Result<u64> {
+pub(super) fn read_ticks(f: &mut File) -> io::Result<u64> {
     let mut bytes = [0; 8];
     f.read_exact(&mut bytes)?;
     Ok(u64::from_ne_bytes(bytes))

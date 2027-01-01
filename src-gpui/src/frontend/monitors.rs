@@ -1189,7 +1189,7 @@ impl Desktop {
         let desktop = self.held.settings.desktop_monitor.clone();
         let wanted = desktop.shown();
         #[cfg(target_os = "linux")]
-        let wanted = wanted && crate::frontend::desktop_widget_supported();
+        let wanted = wanted && !argus_core::privilege::is_elevated() && crate::frontend::desktop_widget_supported();
         if !wanted {
             if let Some(Open { window, .. }) = self.monitors.desk.take() {
                 #[cfg(target_os = "linux")]
@@ -1642,7 +1642,7 @@ impl Desktop {
     /// main window is made).
     pub(in crate::frontend) fn refresh_monitors(&mut self, cx: &mut Context<Self>) {
         #[cfg(target_os = "linux")]
-        if self.monitors.sampled && self.held.settings.desktop_monitor.shown()
+        if !argus_core::privilege::is_elevated() && self.monitors.sampled && self.held.settings.desktop_monitor.shown()
             && crate::frontend::desktop_widget_supported() && self.monitors.desk.is_none() {
             self.update_desk_monitor(cx);
         }

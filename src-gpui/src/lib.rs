@@ -244,6 +244,10 @@ pub(crate) fn default_identifier() -> String {
 }
 
 pub fn run() -> anyhow::Result<()> {
+    #[cfg(target_os = "linux")]
+    if shell::bridge::bootstrap()? {
+        return Ok(());
+    }
     let started = std::time::Instant::now();
     #[cfg(windows)]
     if let Some(code) = graphics_startup::presentation::run_mode() {

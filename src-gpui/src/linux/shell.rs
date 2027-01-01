@@ -8,6 +8,8 @@ pub fn app_title() -> String {
     argus_app::config::app_title()
 }
 
+#[path = "bridge.rs"]
+pub(crate) mod bridge;
 #[path = "tray.rs"]
 pub(crate) mod tray;
 #[path = "widgets.rs"]
@@ -348,7 +350,9 @@ pub(crate) fn set_tray_reading(snapshot: &Snapshot) {
 
 pub(crate) fn set_tray_update(_host: &Host, _version: Option<&str>) {}
 
-pub(crate) fn notify_update(_title: &str, _body: &str) {}
+pub(crate) fn notify_update(title: &str, body: &str) {
+    bridge::notify(title, body);
+}
 
 pub(crate) fn set_taskbar_readings(groups: Vec<TaskbarGroup>, _format: ValueFormat) {
     let _ = groups;

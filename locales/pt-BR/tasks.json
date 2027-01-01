@@ -3,6 +3,7 @@
   "description": "Abra um aplicativo, pasta ou documento. Argumentos de inicialização são suportados.",
   "command": "Abrir",
   "placeholder": "explorer.exe ou caminho de um aplicativo",
+  "linuxPlaceholder": "Digite um comando ou o caminho de um aplicativo",
   "browse": "Procurar…",
   "administrator": "Executar como administrador",
   "administratorHint": "A autorização do Windows é necessária antes da execução.",

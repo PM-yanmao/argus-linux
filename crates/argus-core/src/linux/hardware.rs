@@ -71,6 +71,7 @@ struct DrmGpu {
     vendor_hex: String,
     info: Arc<GpuInfo>,
     hwmon_dir: Option<PathBuf>,
+    inputs: Option<gpu_sensors::Inputs>,
     xe_gts: Vec<XeGt>,
     pmu: super::xe_pmu::Probe,
     reported_source: Option<GpuUtilSource>,
@@ -97,7 +98,11 @@ struct MemoryTempNode {
     path: PathBuf,
 }
 
+mod gpu_sensors;
+mod telemetry;
+
 pub struct LinuxHardwareSource {
+    telemetry: telemetry::Tracker,
     cpu_info: Arc<CpuInfo>,
     hw_core_map: HashMap<(u32, u32), (u32, u8)>,
     hw_core_fallback: HashMap<u32, (u32, u8)>,
@@ -168,6 +173,7 @@ impl LinuxHardwareSource {
         let gpu_cards = discover_drm_gpus(mem_total);
         let npu_devices = discover_accel_npus();
         Self {
+            telemetry: telemetry::Tracker::new(cpu.info.logical, &cpu.hw_core_map),
             cpu_info: cpu.info,
             hw_core_map: cpu.hw_core_map,
             hw_core_fallback: cpu.hw_core_fallback,
@@ -978,48 +984,13 @@ fn bucket_cpuidle_state(state_idx: u32, name: &str) -> usize {
     }
 }
 
-fn read_cpu_idle_us(logical: u32) -> Vec<Option<[u64; 3]>> {
-    let mut out = Vec::with_capacity(logical as usize);
-    for cpu in 0..logical {
-        let dir = format!("/sys/devices/system/cpu/cpu{cpu}/cpuidle");
-        let Ok(entries) = fs::read_dir(&dir) else {
-            out.push(None);
-            continue;
-        };
-        let mut buckets = [0u64; 3];
-        let mut found = false;
-        for entry in entries.flatten() {
-            let fname = entry.file_name().to_string_lossy().into_owned();
-            let Some(idx_s) = fname.strip_prefix("state") else {
-                continue;
-            };
-            let Ok(idx) = idx_s.parse::<u32>() else {
-                continue;
-            };
-            if idx == 0 {
-                continue;
-            }
-            let path = entry.path();
-            let Some(time_us) = read_u64(&path.join("time")) else {
-                continue;
-            };
-            let name = read_trimmed(&path.join("name")).unwrap_or_default();
-            let slot = bucket_cpuidle_state(idx, &name);
-            buckets[slot] = buckets[slot].saturating_add(time_us);
-            found = true;
-        }
-        out.push(found.then_some(buckets));
-    }
-    out
-}
-
 fn sample_cpu_idle(
-    logical: u32,
+    cur: Vec<Option<[u64; 3]>>,
     prev: &mut Vec<Option<[u64; 3]>>,
     last_at: &mut Option<Instant>,
     now: Instant,
 ) -> Vec<CpuIdle> {
-    let cur = read_cpu_idle_us(logical);
+
     let dt_us = last_at.map(|t| now.saturating_duration_since(t).as_micros() as f64);
     *last_at = Some(now);
     let old = std::mem::replace(prev, cur.clone());
@@ -1182,11 +1153,9 @@ fn discover_hwmon() -> (
                     if soc_power_uw.is_none() {
                         soc_power_uw = Some(fpath.clone());
                     }
-                } else if (label.contains("core")
-                    || label.contains("pkg")
+                } else if (label.contains("pkg")
                     || label.contains("package")
-                    || label.contains("svi2_p_core")
-                    || fname.starts_with("power1_"))
+                    || (label.is_empty() && fname.starts_with("power1_")))
                     && cpu_power_uw.is_none()
                 {
                     cpu_power_uw = Some(fpath.clone());
@@ -1356,7 +1325,10 @@ fn discover_rapl() -> (
 }
 
 fn sample_rapl(domain: &mut RaplDomain, dt_secs: Option<f64>) -> Option<f32> {
-    let cur = read_u64(&domain.path)?;
+    let Some(cur) = read_u64(&domain.path) else {
+        domain.prev_uj = None;
+        return None;
+    };
     let prev = domain.prev_uj.replace(cur)?;
     let dt = dt_secs?;
     if dt <= 0.05 || dt > 60.0 {
@@ -1597,14 +1569,9 @@ fn discover_drm_gpus(mem_total: u64) -> Vec<DrmGpu> {
             });
 
         let hwmon_dir = first_hwmon_dir(&dev);
-        let temp_max = nv_match
-            .and_then(|r| r.temp_max)
-            .or_else(|| {
-                hwmon_dir
-                    .as_ref()
-                    .and_then(|h| read_trimmed(&h.join("temp1_crit")))
-                    .and_then(|s| parse_hwmon_temp_millic(&s))
-            });
+        let inputs = (!is_pci_device_suspended(&dev)).then(|| gpu_sensors::Inputs::discover(&dev));
+        let temp_max = nv_match.and_then(|r| r.temp_max)
+            .or_else(|| inputs.as_ref().and_then(gpu_sensors::Inputs::critical));
 
         let luid = name
             .strip_prefix("card")
@@ -1629,6 +1596,7 @@ fn discover_drm_gpus(mem_total: u64) -> Vec<DrmGpu> {
                 ..Default::default()
             }),
             hwmon_dir,
+            inputs,
             xe_gts,
             pmu: Default::default(),
             reported_source: None,
@@ -1681,6 +1649,7 @@ fn discover_drm_gpus(mem_total: u64) -> Vec<DrmGpu> {
                 ..Default::default()
             }),
             hwmon_dir: None,
+            inputs: None,
             xe_gts: Vec::new(),
             pmu: Default::default(),
             reported_source: None,
@@ -2017,20 +1986,19 @@ fn sample_gpus(
                 stats.clock_max_mhz = read_u64(&freq_dir.join("max_freq"))
                     .or_else(|| read_u64(&freq_dir.join("rp0_freq")))
                     .map(|v| v as f32);
-                if let Some(min_f) = read_u64(&freq_dir.join("min_freq"))
+                let min_f = read_u64(&freq_dir.join("min_freq"))
                     .or_else(|| read_u64(&freq_dir.join("rpn_freq")))
-                    .map(|v| v as f32)
-                {
-                    stats.integrated_sensors = Some(IntegratedGpuSensors {
-                        state: SensorState::Ready,
-                        clock_mhz: stats.clock_mhz,
-                        minimum_clock_mhz: Some(min_f),
-                        maximum_clock_mhz: stats.clock_max_mhz,
-                        gt_activity_percent: gt_busy.first().copied().flatten(),
-                        media_activity_percent: gt_busy.get(1).copied().flatten(),
-                        ..Default::default()
-                    });
-                }
+                    .map(|v| v as f32);
+                stats.integrated_sensors = Some(IntegratedGpuSensors {
+                    state: SensorState::Ready,
+                    clock_mhz: stats.clock_mhz,
+                    minimum_clock_mhz: min_f,
+                    limits: gpu_sensors::xe_limits(&freq_dir),
+                    maximum_clock_mhz: stats.clock_max_mhz,
+                    gt_activity_percent: gt_busy.first().copied().flatten(),
+                    media_activity_percent: gt_busy.get(1).copied().flatten(),
+                    ..Default::default()
+                });
             } else if card.driver == "i915" {
                 stats.clock_mhz = read_u64(&card.dev_path.join("gt_act_freq_mhz"))
                     .or_else(|| read_u64(&card.dev_path.join("gt/gt0/rps_act_freq_mhz")))
@@ -2096,30 +2064,9 @@ fn sample_gpus(
                 }
             }
 
+            let inputs = card.inputs.get_or_insert_with(|| gpu_sensors::Inputs::discover(&card.dev_path));
+            has_details |= inputs.sample(&mut stats, &mut details);
             if let Some(h) = &card.hwmon_dir {
-                for idx in 1..=4 {
-                    let input = h.join(format!("temp{idx}_input"));
-                    let Some(temp_c) =
-                        read_trimmed(&input).and_then(|s| parse_hwmon_temp_millic(&s))
-                    else {
-                        continue;
-                    };
-                    let label = read_trimmed(&h.join(format!("temp{idx}_label")))
-                        .unwrap_or_default()
-                        .to_ascii_lowercase();
-                    if label.contains("junction") || label.contains("hotspot") {
-                        details.hotspot_c = details.hotspot_c.or(Some(temp_c));
-                        has_details = true;
-                    } else if label.contains("mem") {
-                        details.memory_c = details.memory_c.or(Some(temp_c));
-                        has_details = true;
-                    } else if label.contains("edge") || idx == 1 {
-                        stats.temperature = stats.temperature.or(Some(temp_c));
-                    } else if idx == 2 && details.hotspot_c.is_none() {
-                        details.hotspot_c = Some(temp_c);
-                        has_details = true;
-                    }
-                }
                 stats.fan_rpm = stats
                     .fan_rpm
                     .or_else(|| read_u64(&h.join("fan1_input")).map(|v| v as u32));
@@ -2140,11 +2087,6 @@ fn sample_gpus(
                 }
                 if let Some(cap) = read_u64(&h.join("power1_cap")) {
                     stats.board_power_limit = Some(cap as f32 / 1_000_000.0);
-                }
-                if stats.voltage_mv.is_none()
-                    && let Some(mv) = read_u64(&h.join("in0_input"))
-                {
-                    stats.voltage_mv = u32::try_from(mv).ok().filter(|&v| v > 0);
                 }
                 if stats.clock_mhz.is_none()
                     && let Some(hz) = read_u64(&h.join("freq1_input"))
@@ -3481,13 +3423,7 @@ impl HardwareSource for LinuxHardwareSource {
             graphics: self
                 .rapl_uncore
                 .as_mut()
-                .and_then(|d| sample_rapl(d, dt_rapl))
-                .or_else(|| {
-                    self.hwmon_soc_power_uw
-                        .as_deref()
-                        .and_then(read_u64)
-                        .map(|uw| uw as f32 / 1_000_000.0)
-                }),
+                .and_then(|d| sample_rapl(d, dt_rapl)),
             memory: self
                 .rapl_dram
                 .as_mut()
@@ -3510,7 +3446,12 @@ impl HardwareSource for LinuxHardwareSource {
             .and_then(|s| parse_hwmon_temp_millic(&s));
 
         let mut core_temperatures = Vec::new();
-        let mut core_sensors = Vec::new();
+        let mut core_sensors = self.telemetry.cores(&core_mhz);
+        for thread in &self.cpu_info.threads {
+            if let Some(core) = core_sensors.get_mut(thread.core as usize) {
+                core.efficient = thread.efficient;
+            }
+        }
         for node in &self.hwmon_core_temps {
             let Some(celsius) = read_trimmed(&node.path).and_then(|s| parse_hwmon_temp_millic(&s))
             else {
@@ -3527,58 +3468,54 @@ impl HardwareSource for LinuxHardwareSource {
                     processor: first_cpu,
                     celsius,
                 });
-                let clock = core_mhz
-                    .get(first_cpu as usize)
-                    .copied()
-                    .filter(|&m| m > 0)
-                    .map(|m| m as f32);
-                core_sensors.push(CpuCoreSensors {
-                    core: dense_core,
-                    group: 0,
-                    processor: first_cpu,
-                    celsius: Some(celsius),
-                    clock_mhz: clock,
-                    distance_to_limit: cpu_crit.map(|c| (c - celsius).max(0.0)),
-                    ..Default::default()
-                });
+                if let Some(core) = core_sensors.get_mut(dense_core as usize) {
+                    core.celsius = Some(celsius);
+                    core.distance_to_limit = cpu_crit.map(|c| (c - celsius).max(0.0));
+                }
             }
         }
-        core_sensors.sort_by_key(|c| c.core);
 
         let mut metrics = Vec::new();
         if let Some(w) = power.cores {
             metrics.push(CpuMetric {
                 kind: CpuMetricKind::CoresWatts,
                 value: w,
-                source: CpuSensorSource::Msr,
+                source: CpuSensorSource::Sysfs,
+            });
+        }
+        if let Some(uw) = self.hwmon_soc_power_uw.as_deref().and_then(read_u64) {
+            metrics.push(CpuMetric {
+                kind: CpuMetricKind::SocWatts,
+                value: uw as f32 / 1_000_000.,
+                source: CpuSensorSource::Sysfs,
             });
         }
         if let Some(w) = power.graphics {
             metrics.push(CpuMetric {
                 kind: CpuMetricKind::GraphicsWatts,
                 value: w,
-                source: CpuSensorSource::Msr,
+                source: CpuSensorSource::Sysfs,
             });
         }
         if let Some(w) = power.memory {
             metrics.push(CpuMetric {
                 kind: CpuMetricKind::MemoryWatts,
                 value: w,
-                source: CpuSensorSource::Msr,
+                source: CpuSensorSource::Sysfs,
             });
         }
         if let Some(w) = psys_watts {
             metrics.push(CpuMetric {
                 kind: CpuMetricKind::PlatformWatts,
                 value: w,
-                source: CpuSensorSource::Msr,
+                source: CpuSensorSource::Sysfs,
             });
         }
         if let Some(c) = cpu_crit {
             metrics.push(CpuMetric {
                 kind: CpuMetricKind::ThermalLimitCelsius,
                 value: c,
-                source: CpuSensorSource::Msr,
+                source: CpuSensorSource::Sysfs,
             });
         }
 
@@ -3608,12 +3545,18 @@ impl HardwareSource for LinuxHardwareSource {
             })
             .collect();
 
-        let cpu_sensors = (cpu_temp.is_some()
+        let (linux_counters, idle_totals) = self.telemetry.sample(now, &mut core_sensors, &mut metrics);
+        core_sensors.retain(telemetry::has_reading);
+        let cpu_sensors = (!core_sensors.is_empty()
+            || !linux_counters.is_empty()
+            || power.package.is_some()
+            || cpu_temp.is_some()
             || !core_temperatures.is_empty()
             || !ccd_temperatures.is_empty()
             || !board_fans.is_empty()
             || !metrics.is_empty())
         .then_some(CpuSensors {
+            linux_counters,
             state: SensorState::Ready,
             package_celsius: cpu_temp,
             core_temperatures,
@@ -3691,7 +3634,7 @@ impl HardwareSource for LinuxHardwareSource {
         }
 
         let cpu_idle = sample_cpu_idle(
-            self.cpu_info.logical,
+            idle_totals,
             &mut self.prev_cpu_idle,
             &mut self.cpu_idle_at,
             now,
@@ -4069,6 +4012,8 @@ drm-resident-vram:\t128 KiB
             hw.power.package, hw.power.cores, hw.power.graphics, hw.power.memory
         );
         if let Some(s) = &hw.cpu_sensors {
+            println!("Linux telemetry: cores={} metrics={:?} first={:?} last={:?}",
+                s.cores.len(), s.metrics, s.linux_counters.first(), s.linux_counters.last());
             println!(
                 "Sensors: pkg={:?}C core_temps={} fans={}",
                 s.package_celsius,
@@ -4080,6 +4025,7 @@ drm-resident-vram:\t128 KiB
             println!("Memory temps: {:?}", m.temperatures);
         }
         for g in &hw.gpus {
+            println!("GPU telemetry: temp={:?} voltage={:?} integrated={:?}", g.temperature, g.voltage_mv, g.integrated_sensors);
             println!(
                 "GPU: {} ({}) util={:.1}% engines={:?} clk={:?}/{:?}MHz shared={}/{} power={:?}W drv={:?}",
                 g.info.id,
@@ -4313,6 +4259,7 @@ E:MEMORY_DEVICE_1_LOCATOR=DIMM 1
                 ..Default::default()
             }),
             hwmon_dir: None,
+            inputs: None,
             xe_gts: vec![],
             last_sample_at: None,
             is_nvidia: false,

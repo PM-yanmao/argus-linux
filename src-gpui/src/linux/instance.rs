@@ -115,7 +115,34 @@ pub(crate) fn acquire(identifier: &str, args: &[String]) -> Result<Option<Owner>
     }
 }
 
+// A UID 0 listener would be inaccessible to the desktop's menu launcher.
+// The helper only accepts the original one-byte restore request. Never
+// replace another instance's socket or change permissions from root here.
+pub(crate) struct BridgeListener(PathBuf, u64);
+impl Drop for BridgeListener {
+    fn drop(&mut self) {
+        if fs::symlink_metadata(&self.0).is_ok_and(|m| m.ino() == self.1) {
+            unlink_socket(&self.0);
+        }
+    }
+}
+
+pub(crate) fn bridge_listener() -> Option<BridgeListener> {
+    if crate::shell::bridge::connected() || argus_core::privilege::is_elevated() {
+        return None;
+    }
+    let (_, path) = runtime_paths(&crate::default_identifier());
+    let listener = UnixListener::bind(&path).ok()?;
+    let guard = BridgeListener(path.clone(), fs::symlink_metadata(&path).ok()?.ino());
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).ok()?;
+    listen(listener, || crate::shell::bridge::request(false)).ok()?;
+    Some(guard)
+}
+
 pub(crate) fn install(host: &Host) -> Result<(), InstanceError> {
+    if crate::shell::bridge::connected() {
+        return Ok(());
+    }
     let sock_path = socket_slot().lock().ok().and_then(|g| g.clone());
     let Some(sock_path) = sock_path else {
         return Ok(());
@@ -130,6 +157,13 @@ pub(crate) fn install(host: &Host) -> Result<(), InstanceError> {
     fs::set_permissions(&sock_path, fs::Permissions::from_mode(0o600))
         .map_err(|_| InstanceError)?;
     let host = host.clone();
+    listen(listener, move || crate::shell::show_main(&host))
+}
+
+fn listen(
+    listener: UnixListener,
+    restore: impl Fn() + Send + 'static,
+) -> Result<(), InstanceError> {
     std::thread::Builder::new()
         .name("argus-single-instance".into())
         .spawn(move || {
@@ -141,7 +175,7 @@ pub(crate) fn install(host: &Host) -> Result<(), InstanceError> {
                     && conn.read_exact(&mut message).is_ok()
                     && message == [RESTORE]
                 {
-                    crate::shell::show_main(&host);
+                    restore();
                 }
             }
         })

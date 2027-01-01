@@ -1,0 +1,418 @@
+//! The login user owns the session bus. The elevated UI publishes only display
+//! values on an inherited socketpair. No public listener or command interpreter.
+use super::{tray, widgets};
+use crate::{
+    native_runtime::Host,
+    settings::{Language, Settings, Thresholds, TrayIcon, TrayMetric},
+};
+use serde::{Deserialize, Serialize};
+use std::{
+    fs::File,
+    io::{self, Read, Write},
+    os::{
+        fd::{AsFd, AsRawFd, OwnedFd},
+        unix::net::UnixStream,
+    },
+    path::Path,
+    process::{Command, Stdio},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicU8, Ordering},
+    },
+    time::Duration,
+};
+
+pub(crate) const LINK_MODE: &str = "--argus-session-link";
+const MODE: &str = "--argus-desktop-bridge";
+const MAX: usize = 512 * 1024;
+static LINK: Mutex<Option<UnixStream>> = Mutex::new(None);
+static CONNECTED: AtomicBool = AtomicBool::new(false);
+pub(crate) fn connected() -> bool {
+    CONNECTED.load(Ordering::Acquire)
+}
+static WIDGETS: AtomicBool = AtomicBool::new(false);
+static ACTION: AtomicU8 = AtomicU8::new(0);
+static NOTICE: Mutex<Option<(String, String)>> = Mutex::new(None);
+
+pub(super) fn widgets_available() -> bool {
+    WIDGETS.load(Ordering::Acquire)
+}
+pub(crate) fn request(quit: bool) {
+    ACTION.store(if quit { 2 } else { 1 }, Ordering::Release);
+}
+
+pub(crate) fn prepare(exe: &Path) -> io::Result<UnixStream> {
+    if argus_core::privilege::is_elevated() {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    let (mut main, user) = UnixStream::pair()?;
+    let mut child = Command::new(exe)
+        .arg(MODE)
+        .stdin(OwnedFd::from(user))
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    // Reap the helper if the authentication prompt is cancelled.
+    std::thread::Builder::new()
+        .name("bridge-reap".into())
+        .spawn(move || {
+            let _ = child.wait();
+        })?;
+    main.set_read_timeout(Some(Duration::from_secs(5)))?;
+    let mut hello = [0; 4];
+    main.read_exact(&mut hello)?;
+    if hello != *b"ADB1" {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok(main)
+}
+
+fn endpoint(expected: u32) -> io::Result<UnixStream> {
+    let stdin = io::stdin();
+    let sock = UnixStream::from(stdin.as_fd().try_clone_to_owned()?);
+    let null = File::open("/dev/null")?;
+    // SAFETY: bootstrap runs before workers start. The duplicated socket is
+    // close-on-exec, and commands launched by Argus must not inherit it.
+    if unsafe { libc::dup2(null.as_raw_fd(), 0) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut cred = libc::ucred {
+        pid: 0,
+        uid: 0,
+        gid: 0,
+    };
+    let mut len = std::mem::size_of_val(&cred) as libc::socklen_t;
+    // SAFETY: both output buffers are live and sized for SO_PEERCRED.
+    let rc = unsafe {
+        libc::getsockopt(
+            sock.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            (&mut cred as *mut libc::ucred).cast(),
+            &mut len,
+        )
+    };
+    if rc != 0 || cred.uid == 0 || cred.uid != expected || !sock.peer_addr()?.is_unnamed() {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    sock.set_write_timeout(Some(Duration::from_secs(2)))?;
+    Ok(sock)
+}
+
+pub(crate) fn bootstrap() -> io::Result<bool> {
+    let elevated = argus_core::privilege::is_elevated();
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new(MODE)) {
+        // SAFETY: these calls only query IDs and lock down this process.
+        if elevated
+            || unsafe {
+                libc::getuid() != libc::geteuid()
+                    || libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0
+            }
+        {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        let mut link = endpoint(unsafe { libc::geteuid() })?;
+        link.write_all(b"ADB1")?;
+        serve(link)?;
+        return Ok(true);
+    }
+    if elevated && std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new(LINK_MODE)) {
+        let uid = std::env::var("PKEXEC_UID")
+            .or_else(|_| std::env::var("SUDO_UID"))
+            .ok()
+            .and_then(|v| v.parse().ok());
+        if let Some(uid) = uid
+            && let Ok(sock) = endpoint(uid)
+        {
+            sock.set_read_timeout(Some(Duration::from_secs(3)))?;
+            *LINK.lock().unwrap() = Some(sock);
+            CONNECTED.store(true, Ordering::Release);
+        }
+    }
+    Ok(false)
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Frame {
+    panel: bool,
+    desktop: bool,
+    payload: String,
+    visible: bool,
+    icon: TrayIcon,
+    metric: TrayMetric,
+    thresholds: Thresholds,
+    language: Language,
+    sample: Option<tray::reading::Sample>,
+    notice: Option<(String, String)>,
+}
+
+fn send(out: &mut impl Write, data: &[u8]) -> io::Result<()> {
+    if data.len() > MAX {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    out.write_all(&(data.len() as u32).to_le_bytes())?;
+    out.write_all(data)
+}
+fn receive(input: &mut impl Read) -> io::Result<Frame> {
+    let mut len = [0; 4];
+    input.read_exact(&mut len)?;
+    let n = u32::from_le_bytes(len) as usize;
+    if n == 0 || n > MAX {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let mut buf = vec![0; n];
+    input.read_exact(&mut buf)?;
+    serde_json::from_slice(&buf).map_err(io::Error::other)
+}
+
+// User -> privileged: a single fixed-size receipt per update. No paths,
+// strings, object IDs, settings, process IDs or arbitrary operations.
+fn receipt([action, flags, vertical, size]: [u8; 4]) -> io::Result<u8> {
+    if action > 2 || flags > 7 || vertical > 1 || !(16..=128).contains(&size) {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    WIDGETS.store(flags & 4 != 0, Ordering::Release);
+    tray::remote_ready(flags & 1 != 0);
+    widgets::remote_status(flags & 2 != 0, vertical != 0, size.into());
+    Ok(action)
+}
+
+pub(super) fn publish(host: &Host) {
+    let Some(mut sock) = LINK.lock().unwrap().take() else {
+        return;
+    };
+    let host = host.clone();
+    let _ = std::thread::Builder::new()
+        .name("desktop-publish".into())
+        .spawn(move || {
+            let mut recent = Default::default();
+            let mut history = Default::default();
+            while host.exit_code().is_none() {
+                let cfg = host.settings().get();
+                let panel = widgets_available() && cfg.taskbar_monitor.enabled;
+                let desktop = widgets_available() && cfg.desktop_monitor.shown();
+                let payload = if panel || desktop {
+                    widgets::items(&host, &cfg, &mut recent, &mut history)
+                } else {
+                    history.clear();
+                    String::new()
+                };
+                let sample = if cfg.tray_visible {
+                    host.latest()
+                        .0
+                        .read()
+                        .unwrap()
+                        .as_deref()
+                        .map(tray::reading::Sample::from)
+                } else {
+                    None
+                };
+                let frame = Frame {
+                    panel,
+                    desktop,
+                    payload,
+                    visible: cfg.tray_visible,
+                    icon: cfg.tray_icon,
+                    metric: cfg.tray_metric,
+                    thresholds: cfg.thresholds,
+                    language: cfg.language,
+                    sample,
+                    notice: NOTICE.lock().unwrap().take(),
+                };
+                let Ok(bytes) = serde_json::to_vec(&frame) else {
+                    break;
+                };
+                let mut reply = [0; 4];
+                if send(&mut sock, &bytes).is_err() || sock.read_exact(&mut reply).is_err() {
+                    break;
+                }
+                match receipt(reply) {
+                    Ok(0) => {}
+                    Ok(1) => super::show_main(&host),
+                    Ok(2) => {
+                        host.exit(0);
+                        break;
+                    }
+                    _ => break,
+                }
+                std::thread::sleep(Duration::from_millis(
+                    if panel || desktop || cfg.tray_visible {
+                        600
+                    } else {
+                        1500
+                    },
+                ));
+            }
+            CONNECTED.store(false, Ordering::Release);
+            WIDGETS.store(false, Ordering::Release);
+            widgets::remote_status(false, false, 44);
+            tray::remote_ready(false);
+            if host.exit_code().is_none() {
+                argus_core::diagnostics::warn("desktop bridge", "session disconnected");
+                super::show_main(&host);
+            }
+        });
+}
+
+fn serve(mut link: UnixStream) -> io::Result<()> {
+    // Remain inert while the user is still deciding whether to authorize.
+    let mut frame = match receive(&mut link) {
+        Ok(frame) => frame,
+        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    crate::catalog::register();
+    let _restore = crate::instance::bridge_listener();
+    let cfg = Arc::new(Mutex::new(Settings::default()));
+    let mut first = true;
+    let mut display = None;
+    loop {
+        let (language, visibility) = {
+            let mut c = cfg.lock().unwrap();
+            let changed = (
+                c.language != frame.language,
+                c.tray_visible != frame.visible,
+            );
+            c.language = frame.language;
+            c.tray_visible = frame.visible;
+            c.tray_icon = frame.icon;
+            c.tray_metric = frame.metric;
+            c.thresholds = frame.thresholds;
+            changed
+        };
+        if first || language {
+            argus_core::i18n::set_locale(frame.language.resolve());
+        }
+        if first {
+            first = false;
+            tray::start_target(tray::Target::Bridge(cfg.clone()));
+            display = widgets::remote();
+        } else {
+            if language {
+                tray::refresh_language();
+            }
+            if visibility {
+                tray::visibility_changed(frame.visible);
+            }
+        }
+        if let Some(sample) = frame.sample {
+            tray::sample(sample);
+        }
+        if let Some((title, body)) = frame.notice {
+            notify(&title, &body);
+        }
+        if let Some(tx) = &display {
+            // Keep only the latest frame while Plasma is installing/placing
+            // the widget. Dropping the newest would lose enable/disable edges.
+            let _ = tx.force_send(widgets::Display {
+                panel: frame.panel,
+                desktop: frame.desktop,
+                payload: if frame.payload.is_empty() {
+                    "{}".into()
+                } else {
+                    frame.payload
+                },
+            });
+        }
+        let (panel, vertical, size) = widgets::status();
+        let flags = u8::from(tray::is_available())
+            | (u8::from(panel) << 1)
+            | (u8::from(display.as_ref().is_some_and(|tx| !tx.is_closed())) << 2);
+        link.write_all(&[
+            ACTION.swap(0, Ordering::AcqRel),
+            flags,
+            u8::from(vertical),
+            size as u8,
+        ])?;
+        frame = match receive(&mut link) {
+            Ok(next) => next,
+            Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => break,
+            Err(e) => return Err(e),
+        };
+    }
+    tray::stop();
+    Ok(())
+}
+
+pub(super) fn notify(title: &str, body: &str) {
+    if title.len() > 1024 || body.len() > 4096 {
+        return;
+    }
+    if argus_core::privilege::is_elevated() {
+        *NOTICE.lock().unwrap() = Some((title.into(), body.into()));
+    } else {
+        // A slow notification daemon must not stall receipts and disconnect
+        // the desktop. Keep at most one notification in flight.
+        static BUSY: AtomicBool = AtomicBool::new(false);
+        if BUSY.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let mut cmd = Command::new("/usr/bin/notify-send");
+        cmd.args(["--app-name=Argus", "--", title, body])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        if std::thread::Builder::new()
+            .name("desktop-notice".into())
+            .spawn(move || {
+                let _ = cmd.status();
+                BUSY.store(false, Ordering::Release);
+            })
+            .is_err()
+        {
+            BUSY.store(false, Ordering::Release);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn rejects_unknown_actions_sizes_and_flags() {
+        for bad in [
+            [3, 0, 0, 44],
+            [0, 8, 0, 44],
+            [0, 0, 2, 44],
+            [0, 0, 0, 15],
+            [0, 0, 0, 129],
+        ] {
+            assert!(receipt(bad).is_err());
+        }
+    }
+    #[test]
+    fn bounded_truncated_and_unrecognized_frames_fail() {
+        let mut buf = Vec::new();
+        assert!(send(&mut buf, &vec![1; MAX + 1]).is_err());
+        assert!(buf.is_empty());
+        assert!(receive(&mut ((MAX + 1) as u32).to_le_bytes().as_slice()).is_err());
+        assert!(receive(&mut &[5, 0, 0, 0, 0][..]).is_err());
+        send(&mut buf, br#"{"command":"ignored"}"#).unwrap();
+        assert!(receive(&mut buf.as_slice()).is_err());
+    }
+    #[test]
+    fn display_frame_round_trip_excludes_host_settings() {
+        let frame = Frame {
+            panel: true,
+            desktop: false,
+            payload: "{}".into(),
+            visible: true,
+            icon: TrayIcon::Logo,
+            metric: TrayMetric::Cpu,
+            thresholds: Default::default(),
+            language: Default::default(),
+            sample: Some(Default::default()),
+            notice: None,
+        };
+        let mut buf = vec![];
+        let mut data = serde_json::to_value(frame).unwrap();
+        send(&mut buf, &serde_json::to_vec(&data).unwrap()).unwrap();
+        let parsed = receive(&mut buf.as_slice()).unwrap();
+        assert!(parsed.panel && !parsed.desktop && parsed.sample.is_some());
+        data["settings"] = serde_json::json!({});
+        buf.clear();
+        send(&mut buf, &serde_json::to_vec(&data).unwrap()).unwrap();
+        assert!(receive(&mut buf.as_slice()).is_err());
+    }
+}

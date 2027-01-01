@@ -202,12 +202,14 @@ pub enum CpuSensorSource {
     Smu,
     Svi2,
     Svi3,
+    Sysfs,
 }
 
 impl CpuSensorSource {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Msr => "msr",
+            Self::Sysfs => "sysfs",
             Self::Smu => "smu",
             Self::Svi2 => "svi2",
             Self::Svi3 => "svi3",
@@ -486,6 +488,10 @@ pub struct IntegratedGpuLimit {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct CpuSensors {
+    /// Linux-only live counters, indexed by logical CPU or package and ABI label.
+    #[cfg(target_os = "linux")]
+    #[serde(skip)]
+    pub linux_counters: Vec<(String, std::collections::BTreeMap<String, f64>)>,
     /// Service-local timing of a potential SMU reference. Only relative
     /// durations of an explicit sample cross the service boundary.
     #[serde(skip)]
