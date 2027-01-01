@@ -258,6 +258,13 @@ jobs:
           Choose amd64/x86_64 for Intel and AMD PCs, or arm64/aarch64 for 64-bit ARM Linux.
           ARM64 packages are built and tested on native CI runners. Physical ARM desktop and GPU testing is pending.
 
+          ### v0.10.1-linux.13
+
+          - 修复 Linux 更新检查。按完整修订号比较版本，GitHub API 限流时改查公开发布页。 / Compare complete Linux revision numbers and check the public releases page when the GitHub API is rate limited.
+          - 磁盘健康信息因权限不足无法读取时，提示前往“设置 → 权限”以管理员权限重启。 / If disk health access is denied, Argus now explains how to restart as root from Settings → Permissions.
+          - CPU 空闲状态的系统数据来源现在正确显示为 Linux。 / The CPU idle summary now identifies Linux as the source of OS readings.
+          - 包含下方 .12 的托盘和 KDE Plasma 6 小组件改进。旧版若无法检查更新，请从本页下载对应架构的安装包。 / Includes the tray and Plasma 6 improvements below. If an older build cannot check for updates, download the package for your architecture from this page.
+
           ### v0.10.1-linux.12
 
           - 开启关闭到托盘时，即使桌面监控仍在运行，关闭主窗口也会从任务栏移除它。点击托盘图标即可恢复。 / Closing to the tray removes the main window from the taskbar while keeping desktop monitoring active. Click the tray icon to restore it.
@@ -322,6 +329,8 @@ jobs:
             flags=()
             if [ "$TAG" = "v0.10.1-linux.12" ]; then
               flags+=(--prerelease)
+            elif [ "$TAG" = "v0.10.1-linux.13" ]; then
+              flags+=(--latest)
             fi
             gh release create "$TAG" "${flags[@]}" release-assets/* \
               --repo "$GITHUB_REPOSITORY" \
