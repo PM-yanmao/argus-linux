@@ -3337,6 +3337,12 @@ impl Window {
         self.platform_window.set_exclusive_zone(zone);
     }
 
+    /// Set the margins of a Wayland layer-shell surface in logical pixels
+    /// (top, right, bottom, left). No-op on other window kinds and platforms.
+    pub fn set_layer_margin(&self, top: Pixels, right: Pixels, bottom: Pixels, left: Pixels) {
+        self.platform_window.set_layer_margin(top, right, bottom, left);
+    }
+
     /// Set which anchored edge a layer-shell surface's exclusive zone applies to.
     /// This is only needed to disambiguate a corner-anchored surface; otherwise the
     /// edge is deduced from the anchor. The edge must be a single edge the surface
