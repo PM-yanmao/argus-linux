@@ -320,7 +320,7 @@ impl Desktop {
     ) -> Vec<AnyElement> {
         let frame = Frame::new(room - 2. * parts::SIDE, Frame::BAR);
         let mut rows = Vec::new();
-        if monitor.style == TaskbarStyle::Labels {
+        if monitor.style == TaskbarStyle::Labels && !super::spacing::vertical_bar() {
             let lines = [2u8, 1].map(|rows| Pick {
                 key: if rows == 1 { "one" } else { "two" },
                 name: label(if rows == 1 {

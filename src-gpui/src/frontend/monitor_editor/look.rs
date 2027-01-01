@@ -387,10 +387,7 @@ impl Desktop {
         let monitor = &self.held.settings.desktop_monitor;
         type Make = fn(bool) -> AppCommand;
         let mut settings: Vec<(&str, &str, bool, bool, Make)> = Vec::new();
-        #[cfg(not(target_os = "linux"))]
         let show_topmost = true;
-        #[cfg(target_os = "linux")]
-        let show_topmost = std::env::var_os("WAYLAND_DISPLAY").is_none();
         if show_topmost {
             settings.push((
                 "editor-desktopTopmost",

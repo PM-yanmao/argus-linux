@@ -195,6 +195,10 @@ pub(in crate::frontend) struct Monitors {
     /// The desktop monitor's window is being made: GPUI opens windows from a
     /// task. Settings changed meanwhile apply once it is there.
     desk_opening: bool,
+    #[cfg(target_os = "linux")]
+    desk_layer: Option<bool>,
+    #[cfg(target_os = "linux")]
+    desk_no_layer: bool,
     /// A sample came in: the desktop monitor opened as its saved settings
     /// say (`Desktop::refresh_monitors`). Only changes to them open or
     /// close it otherwise.
@@ -494,6 +498,12 @@ pub(in crate::frontend) struct DeskMonitor {
     /// When the window was last given back a size it had lost.
     refitted: Option<Instant>,
     stretching: Option<Stretching>,
+    #[cfg(target_os = "linux")]
+    host: crate::native_runtime::Host,
+    #[cfg(target_os = "linux")]
+    layer_pos: Option<(f32, f32)>,
+    #[cfg(target_os = "linux")]
+    dragging: Option<Point<Pixels>>,
 }
 
 /// Whether the window no longer has the size it was given as `placed`, as a
@@ -517,6 +527,8 @@ impl DeskMonitor {
     fn new(
         settings: DesktopMonitor,
         content: Content,
+        #[cfg(target_os = "linux")] host: crate::native_runtime::Host,
+        #[cfg(target_os = "linux")] layer_pos: Option<(f32, f32)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -537,6 +549,12 @@ impl DeskMonitor {
             placed: None,
             refitted: None,
             stretching: None,
+            #[cfg(target_os = "linux")]
+            host,
+            #[cfg(target_os = "linux")]
+            layer_pos,
+            #[cfg(target_os = "linux")]
+            dragging: None,
         };
         this.dress(window, cx);
         this
@@ -555,6 +573,12 @@ impl DeskMonitor {
             WindowBackgroundAppearance::Transparent
         });
         crate::shell::desk::set_framed(self.hwnd, solid);
+        #[cfg(target_os = "linux")]
+        window.set_input_region(if self.settings.click_through {
+            Some(&[])
+        } else {
+            None
+        });
     }
 
     fn displays_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -595,11 +619,32 @@ impl DeskMonitor {
         let relooked = look(&settings) != look(&self.settings)
             || settings.value_color != self.settings.value_color
             || settings.font != self.settings.font;
-        let redressed =
-            (settings.background, settings.zoom) != (self.settings.background, self.settings.zoom);
+        let redressed = (
+            settings.background,
+            settings.zoom,
+            settings.click_through,
+        ) != (
+            self.settings.background,
+            self.settings.zoom,
+            self.settings.click_through,
+        );
+        #[cfg(target_os = "linux")]
+        let external_move = self.dragging.is_none()
+            && self.layer_pos.is_some()
+            && settings.position != self.settings.position;
+        #[cfg(target_os = "linux")]
+        if settings.locked {
+            self.dragging = None;
+        }
         let drawn_changed = relooked || !content.alike(&self.content, &settings);
         self.settings = settings;
         self.content = content;
+        #[cfg(target_os = "linux")]
+        if external_move && let Some([x, y]) = self.settings.position {
+            let pos = (x.max(0) as f32, y.max(0) as f32);
+            self.layer_pos = Some(pos);
+            window.set_layer_margin(px(pos.1), px(0.), px(0.), px(pos.0));
+        }
         if redressed {
             self.dress(window, cx);
         }
@@ -803,8 +848,81 @@ impl Render for DeskMonitor {
         let corner = px(8. * 100. / f32::from(settings.zoom.max(1)));
         div()
             .id("desktop-monitor")
-            .when(cfg!(target_os="linux") && !settings.locked, |monitor| {
-                monitor.on_mouse_down(MouseButton::Left, |_,window,_| window.start_window_move())
+            .when(cfg!(target_os = "linux") && !settings.locked, |monitor| {
+                #[cfg(target_os = "linux")]
+                if self.layer_pos.is_some() {
+                    return monitor
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, event: &MouseDownEvent, _, _| {
+                                this.dragging = Some(event.position);
+                            }),
+                        )
+                        .on_mouse_move(cx.listener(
+                            |this, event: &MouseMoveEvent, window, cx| {
+                                let Some(grab) = this.dragging else {
+                                    return;
+                                };
+                                let Some(pos) = this.layer_pos.as_mut() else {
+                                    return;
+                                };
+                                if event.pressed_button == Some(MouseButton::Left) {
+                                    let dx = f32::from(event.position.x - grab.x);
+                                    let dy = f32::from(event.position.y - grab.y);
+                                    if dx.abs() < 0.5 && dy.abs() < 0.5 {
+                                        return;
+                                    }
+                                    let mut nx = (pos.0 + dx).max(0.0);
+                                    let mut ny = (pos.1 + dy).max(0.0);
+                                    if let Some(display) = cx.primary_display() {
+                                        let disp = display.bounds().size;
+                                        let win_w = this.measured.get().0.max(1.0);
+                                        let win_h = this.measured.get().1.max(1.0);
+                                        nx = nx.min((f32::from(disp.width) - win_w).max(0.0));
+                                        ny = ny.min((f32::from(disp.height) - win_h).max(0.0));
+                                    }
+                                    *pos = (nx, ny);
+                                    window.set_layer_margin(px(ny), px(0.), px(0.), px(nx));
+                                } else {
+                                    let saved = [pos.0.round() as i32, pos.1.round() as i32];
+                                    this.dragging = None;
+                                    this.settings.position = Some(saved);
+                                    this.host.emit(crate::native_runtime::HostEvent::DesktopMonitor(
+                                        crate::native_runtime::DesktopMonitorEvent::Moved(saved),
+                                    ));
+                                }
+                            },
+                        ))
+                        .on_mouse_up(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, _| {
+                                if this.dragging.take().is_some()
+                                    && let Some(pos) = this.layer_pos
+                                {
+                                    let saved = [pos.0.round() as i32, pos.1.round() as i32];
+                                    this.settings.position = Some(saved);
+                                    this.host.emit(crate::native_runtime::HostEvent::DesktopMonitor(
+                                        crate::native_runtime::DesktopMonitorEvent::Moved(saved),
+                                    ));
+                                }
+                            }),
+                        )
+                        .on_mouse_up_out(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, _| {
+                                if this.dragging.take().is_some()
+                                    && let Some(pos) = this.layer_pos
+                                {
+                                    let saved = [pos.0.round() as i32, pos.1.round() as i32];
+                                    this.settings.position = Some(saved);
+                                    this.host.emit(crate::native_runtime::HostEvent::DesktopMonitor(
+                                        crate::native_runtime::DesktopMonitorEvent::Moved(saved),
+                                    ));
+                                }
+                            }),
+                        );
+                }
+                monitor.on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move())
             })
             .role(Role::Group)
             .aria_label(label("components.desktop.title"))
@@ -1071,9 +1189,13 @@ impl Desktop {
         let desktop = self.held.settings.desktop_monitor.clone();
         let wanted = desktop.shown();
         #[cfg(target_os = "linux")]
-        let wanted = wanted && !crate::shell::widgets::desktop();
+        let wanted = wanted && crate::frontend::desktop_widget_supported();
         if !wanted {
             if let Some(Open { window, .. }) = self.monitors.desk.take() {
+                #[cfg(target_os = "linux")]
+                {
+                    self.monitors.desk_layer = None;
+                }
                 crate::shell::set_desktop_monitor_shown(false);
                 desk::clear_width_cache();
                 let _ = window.update(cx, |_, window, _| window.remove_window());
@@ -1086,6 +1208,16 @@ impl Desktop {
                 .detach();
             }
             return;
+        }
+        #[cfg(target_os = "linux")]
+        if self.monitors.desk.is_some()
+            && let Some(prev_topmost) = self.monitors.desk_layer
+            && prev_topmost != desktop.topmost
+        {
+            if let Some(Open { window, .. }) = self.monitors.desk.take() {
+                self.monitors.desk_layer = None;
+                let _ = window.update(cx, |_, window, _| window.remove_window());
+            }
         }
         let gauges = self.desk_gauges(&desktop.readings(), &desktop.format);
         let content = self.desk_content(&desktop, gauges);
@@ -1136,37 +1268,106 @@ impl Desktop {
     ) {
         let width = panel_width(&settings);
         let height = 120.;
+        #[cfg(target_os = "linux")]
+        let use_layer = crate::shell::widgets::use_layer_shell() && !self.monitors.desk_no_layer;
+        #[cfg(target_os = "linux")]
+        let layer_pos = if use_layer {
+            Some(match settings.position {
+                Some([x, y]) => (x.max(0) as f32, y.max(0) as f32),
+                None => {
+                    let init_x = cx
+                        .primary_display()
+                        .map(|d| (f32::from(d.bounds().size.width) - width - 18.0).max(0.0))
+                        .unwrap_or(18.0);
+                    (init_x, 18.0)
+                }
+            })
+        } else {
+            None
+        };
+        #[cfg(target_os = "linux")]
+        let options = if let Some((init_x, init_y)) = layer_pos {
+            use gpui_kit::gpui::layer_shell::{Anchor, KeyboardInteractivity, Layer, LayerShellOptions};
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                    point(px(0.), px(0.)),
+                    size(px(width), px(height)),
+                ))),
+                titlebar: None,
+                focus: false,
+                show: true,
+                kind: WindowKind::LayerShell(LayerShellOptions {
+                    namespace: "argus-desktop-monitor".into(),
+                    layer: if settings.topmost {
+                        Layer::Top
+                    } else {
+                        Layer::Bottom
+                    },
+                    anchor: Anchor::TOP | Anchor::LEFT,
+                    exclusive_zone: None,
+                    exclusive_edge: None,
+                    margin: Some((px(init_y), px(0.), px(0.), px(init_x))),
+                    keyboard_interactivity: KeyboardInteractivity::None,
+                }),
+                is_movable: false,
+                is_resizable: false,
+                is_minimizable: false,
+                window_background: WindowBackgroundAppearance::Transparent,
+                ..Default::default()
+            }
+        } else {
+            WindowOptions {
+                window_bounds: Some(WindowBounds::centered(
+                    None,
+                    size(px(width), px(height)),
+                    cx,
+                )),
+                window_decorations: Some(gpui_kit::gpui::WindowDecorations::Client),
+                titlebar: None,
+                focus: false,
+                show: true,
+                kind: WindowKind::Normal,
+                is_movable: true,
+                is_resizable: false,
+                is_minimizable: false,
+                window_background: WindowBackgroundAppearance::Transparent,
+                ..Default::default()
+            }
+        };
+        #[cfg(not(target_os = "linux"))]
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::centered(
                 None,
                 size(px(width), px(height)),
                 cx,
             )),
-            #[cfg(target_os = "linux")]
-            window_decorations: Some(gpui_kit::gpui::WindowDecorations::Client),
-            #[cfg(target_os = "linux")]
-            titlebar: None,
-            #[cfg(not(target_os = "linux"))]
             titlebar: Some(TitlebarOptions {
                 title: Some(label("components.desktop.title").into()),
                 appears_transparent: true,
                 traffic_light_position: None,
             }),
             focus: false,
-            show: cfg!(target_os="linux"),
-            kind: if cfg!(target_os="linux") {WindowKind::Normal} else {WindowKind::PopUp},
-            is_movable: cfg!(target_os="linux"),
+            show: false,
+            kind: WindowKind::PopUp,
+            is_movable: false,
             is_resizable: false,
             is_minimizable: false,
             window_background: WindowBackgroundAppearance::Opaque,
             ..Default::default()
         };
+        #[cfg(target_os = "linux")]
+        let layer_spec = use_layer.then_some(settings.topmost);
+        #[cfg(target_os = "linux")]
+        let host = self.host.clone();
         let opened_with = settings.clone();
         // While Argus starts to the tray, the monitor may be the first
         // window to present.
         let creating = crate::graphics_startup::hold();
         let opened = gpui_kit::open_window(options, cx, move |window, cx| {
             crate::graphics_startup::opened(creating, window);
+            #[cfg(target_os = "linux")]
+            let view = cx.new(|cx| DeskMonitor::new(settings, content, host, layer_pos, window, cx));
+            #[cfg(not(target_os = "linux"))]
             let view = cx.new(|cx| DeskMonitor::new(settings, content, window, cx));
             // Laid out off screen first; it shows at its place once its
             // height is known. This runs before the first frame, which
@@ -1191,6 +1392,9 @@ impl Desktop {
             let opened = opened.await;
             let _ = this.update(cx, |this, cx| {
                 this.monitors.desk_opening = false;
+                #[cfg(target_os = "linux")]
+                this.desk_monitor_opened(opened, opened_with, layer_spec, cx);
+                #[cfg(not(target_os = "linux"))]
                 this.desk_monitor_opened(opened, opened_with, cx);
             });
         })
@@ -1203,6 +1407,7 @@ impl Desktop {
         &mut self,
         opened: anyhow::Result<(AnyWindowHandle, Entity<DeskMonitor>)>,
         opened_with: DesktopMonitor,
+        #[cfg(target_os = "linux")] layer_spec: Option<bool>,
         cx: &mut Context<Self>,
     ) {
         let (window, view) = match opened {
@@ -1212,9 +1417,19 @@ impl Desktop {
                     "desktop monitor creation",
                     argus_core::diagnostics::error_chain(error.as_ref()),
                 );
+                #[cfg(target_os = "linux")]
+                if layer_spec.is_some() && !self.monitors.desk_no_layer {
+                    self.monitors.desk_no_layer = true;
+                    self.monitors.desk_layer = None;
+                    self.update_desk_monitor(cx);
+                }
                 return;
             }
         };
+        #[cfg(target_os = "linux")]
+        {
+            self.monitors.desk_layer = layer_spec;
+        }
         self.monitors.desk = Some(Open { window, view });
         if self.held.settings.desktop_monitor != opened_with {
             self.update_desk_monitor(cx);
@@ -1225,7 +1440,7 @@ impl Desktop {
 
     fn refresh_taskbar_monitor(&mut self) {
         let taskbar = &self.held.settings.taskbar_monitor;
-        if !taskbar.enabled {
+        if !crate::frontend::panel_widget_supported() || !taskbar.enabled {
             // Averages start again once it shows again.
             self.monitors.recent = Recent::default();
             return;
@@ -1428,7 +1643,7 @@ impl Desktop {
     pub(in crate::frontend) fn refresh_monitors(&mut self, cx: &mut Context<Self>) {
         #[cfg(target_os = "linux")]
         if self.monitors.sampled && self.held.settings.desktop_monitor.shown()
-            && crate::shell::widgets::desktop() == self.monitors.desk.is_some() {
+            && crate::frontend::desktop_widget_supported() && self.monitors.desk.is_none() {
             self.update_desk_monitor(cx);
         }
         if !self.monitors.sampled {

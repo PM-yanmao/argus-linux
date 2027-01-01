@@ -1835,7 +1835,7 @@ impl Desktop {
     fn tray_flyouts_used(&self) -> bool {
         let settings = &self.held.settings;
         (settings.tray_visible && (settings.tray_card || settings.tray_menu == TrayMenu::Panel))
-            || settings.taskbar_monitor.enabled
+            || (crate::frontend::panel_widget_supported() && settings.taskbar_monitor.enabled)
     }
 
     /// Makes the flyout window, hidden, unless it exists: a flyout then only

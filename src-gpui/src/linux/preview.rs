@@ -7,16 +7,16 @@ thread_local! {static TEXT:RefCell<Option<text::Text>>=const{RefCell::new(None)}
 pub(super) fn clear() {
     TEXT.with(|f| *f.borrow_mut() = None);
 }
-struct Fonts<'a>(&'a str, RefCell<&'a mut text::Text>);
+struct Fonts<'a>(&'a str, RefCell<&'a mut text::Text>, bool);
 impl bar::Fonts for Fonts<'_> {
     fn width(&self, s: &str, size: i32, bold: bool) -> i32 {
-        self.1.borrow_mut().width(self.0, s, size, bold)
+        self.1.borrow_mut().width(self.0, s, size, bold || self.2)
     }
     fn cap(&self, size: i32) -> f32 {
         size as f32 * 0.73
     }
 }
-fn color(p: Paint, light: bool) -> [u8; 3] {
+pub(super) fn color(p: Paint, light: bool) -> [u8; 3] {
     match p {
         Paint::Custom(c) => c,
         Paint::Critical => [255, 103, 105],
@@ -29,6 +29,38 @@ fn color(p: Paint, light: bool) -> [u8; 3] {
         _ => [240, 243, 247],
     }
 }
+pub(super) fn plate(style: argus_core::monitors::BarPlate) -> Option<(f32, f32)> {
+    use argus_core::monitors::BarPlate::*;
+    match style {
+        Card => Some((0.13, 5.)),
+        Capsule => Some((0.22, 20.)),
+        None => Option::None,
+    }
+}
+
+pub(super) fn panel_layout(
+    groups: &[TaskbarGroup],
+    mut look: TaskbarLook,
+    family: &str,
+    (vertical, height): (bool, i32),
+) -> bar::Layout {
+    TEXT.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        let fonts = Fonts(
+            family,
+            RefCell::new(slot.get_or_insert_with(text::Text::new)),
+            look.font_weight >= 600,
+        );
+        if vertical {
+            return bar::lay_out_column(groups, height, 1., look, &fonts, None, 8192);
+        }
+        if height < 36 {
+            look.rows = 1;
+        }
+        bar::lay_out(groups, height, 1., look, &fonts, None)
+    })
+}
+
 pub(super) fn draw(
     groups: &[TaskbarGroup],
     look: TaskbarLook,
@@ -47,7 +79,7 @@ pub(super) fn draw(
             (44. * scale).round() as i32,
             scale,
             look,
-            &Fonts(family, RefCell::new(text)),
+            &Fonts(family, RefCell::new(text), look.font_weight >= 600),
             None,
         );
         let (w, h) = (layout.width, layout.height);
@@ -84,7 +116,9 @@ pub(super) fn draw(
             }
         };
         for pill in &layout.pills {
-            fill(pill.rect, pill.paint, 0.22, 20. * scale);
+            if let Some((alpha, radius)) = plate(pill.plate) {
+                fill(pill.rect, pill.paint, alpha, radius * scale);
+            }
             if let Some(([x, y], r)) = pill.dot {
                 fill(
                     [
@@ -100,7 +134,9 @@ pub(super) fn draw(
             }
         }
         for tile in &layout.tiles {
-            fill(tile.rect, tile.paint, 0.13, 5. * scale);
+            if let Some((alpha, radius)) = plate(tile.plate) {
+                fill(tile.rect, tile.paint, alpha, radius * scale);
+            }
         }
         for ([l, t, r, b], history, paint) in layout
             .tiles
@@ -131,14 +167,14 @@ pub(super) fn draw(
             );
         }
         for d in layout.dividers {
-            fill(d.rect, Paint::Ink, 0.3, 0.);
+            fill(d.rect, Paint::Ink, 0.3, if d.dot { 2. * scale } else { 0. });
         }
         for run in layout.runs {
             text.draw(
                 family,
                 &run.text,
                 run.size,
-                run.value,
+                run.value || look.font_weight >= 600,
                 run.x,
                 run.baseline,
                 color(run.paint, light),
@@ -146,6 +182,16 @@ pub(super) fn draw(
                 w as usize,
                 h as usize,
             );
+        }
+        if layout.opacity < 100 {
+            let ground = if light { [242, 242, 242] } else { [34, 30, 27] };
+            for pixel in pixels.chunks_exact_mut(4) {
+                for (channel, base) in pixel.iter_mut().zip(ground) {
+                    *channel = (base as f32
+                        + (*channel as f32 - base as f32) * layout.opacity as f32 / 100.)
+                        .round() as u8;
+                }
+            }
         }
         let values = layout
             .spots
@@ -188,4 +234,63 @@ fn five_styles_render_distinct_previews() {
         assert!(!d.values.is_empty());
         assert!(seen.insert(d.pixels));
     }
+}
+
+#[test]
+fn panel_controls_change_layout_and_preview() {
+    use argus_core::monitors::{Align, BarGraph, BarPlate, Gap, Separator, TaskbarStyle};
+    let group = |label: &str, run| TaskbarGroup {
+        cells: vec![bar::Cell {
+            label: label.into(),
+            key: label.into(),
+            value: "25%".into(),
+            widest: "100%".into(),
+            run,
+            ..Default::default()
+        }],
+        history: vec![0.2, 0.25],
+        ..Default::default()
+    };
+    let groups = [group("CPU", 1), group("RAM", 2)];
+    let mut look = TaskbarLook {
+        style: TaskbarStyle::Curves,
+        ..Default::default()
+    };
+    let preview = |style| {
+        draw(&groups, style, "sans-serif", false, 1.)
+            .unwrap()
+            .pixels
+    };
+    let layout = |style| panel_layout(&groups, style, "sans-serif", (false, 44));
+    look.plate = Some(BarPlate::None);
+    let clear = preview(look);
+    look.plate = Some(BarPlate::Card);
+    let card = preview(look);
+    assert!(card != clear);
+    look.plate = Some(BarPlate::Capsule);
+    assert!(card != preview(look));
+    look.graph = Some(BarGraph::Bar);
+    assert_eq!(layout(look).meters.len(), 2);
+    look.graph = Some(BarGraph::None);
+    assert!(layout(look).meters.is_empty());
+    assert!(
+        layout(look)
+            .tiles
+            .iter()
+            .all(|tile| tile.history.is_empty())
+    );
+    look.separator = Separator::Dot;
+    assert!(layout(look).dividers[0].dot);
+    look.separator = Separator::Line;
+    assert!(!layout(look).dividers[0].dot);
+    let column = panel_layout(&groups, look, "sans-serif", (true, 48));
+    assert!(column.vertical && column.width == 48 && column.height > 0);
+    let width = layout(look).width;
+    look.gaps.set(Gap::Edge, Some(16));
+    assert!(layout(look).width > width);
+    look.style = TaskbarStyle::Labels;
+    look.align = Align::Left;
+    let left = preview(look);
+    look.align = Align::Right;
+    assert!(left != preview(look));
 }

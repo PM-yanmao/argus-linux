@@ -282,16 +282,10 @@ pub(crate) mod hotkey;
 pub(crate) mod taskbar {
     static ENABLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     pub(super) fn enable(on: bool) {
-        ENABLED.store(on, std::sync::atomic::Ordering::Release);
+        ENABLED.store(on && supported(), std::sync::atomic::Ordering::Release);
     }
     pub(crate) fn supported() -> bool {
-        if std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_none() {
-            return false;
-        }
-        std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|v| {
-            v.split(':')
-                .any(|d| d.eq_ignore_ascii_case("KDE") || d.eq_ignore_ascii_case("GNOME"))
-        })
+        super::widgets::panel_supported()
     }
     pub(crate) fn on() -> bool {
         ENABLED.load(std::sync::atomic::Ordering::Acquire)

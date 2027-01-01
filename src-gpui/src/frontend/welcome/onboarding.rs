@@ -656,7 +656,7 @@ impl Desktop {
                         tray,
                     ))
                     .child(self.onboarding_row(label("components.tray.metric.title"), None, metric))
-                    .child(self.onboarding_row(
+                    .when(crate::frontend::panel_widget_supported(), |body| body.child(self.onboarding_row(
                         label("components.taskbar.title"),
                         Some(label("onboarding.components.taskbarHint")),
                         self.setting_toggle(
@@ -674,8 +674,8 @@ impl Desktop {
                             window,
                             cx,
                         ),
-                    ))
-                    .child(self.onboarding_row(
+                    )))
+                    .when(crate::frontend::desktop_widget_supported(), |body| body.child(self.onboarding_row(
                         label("components.desktop.title"),
                         Some(label("onboarding.components.desktopHint")),
                         self.setting_toggle(
@@ -693,7 +693,7 @@ impl Desktop {
                             window,
                             cx,
                         ),
-                    ))
+                    )))
                     .child(self.onboarding_note(label("onboarding.components.more"), false));
             }
             "update" => {

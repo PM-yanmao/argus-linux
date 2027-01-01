@@ -127,7 +127,10 @@ pub(super) fn gap_patch(monitor: Monitor, gap: Gap, width: Option<u8>) -> Monito
 }
 
 /// Whether the taskbar the monitor is on stands upright.
-fn vertical_bar() -> bool {
+pub(super) fn vertical_bar() -> bool {
+    #[cfg(target_os = "linux")]
+    return crate::shell::widgets::vertical();
+    #[cfg(not(target_os = "linux"))]
     crate::shell::taskbar_reach().is_some_and(|reach| reach.vertical)
 }
 

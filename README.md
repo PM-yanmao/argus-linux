@@ -106,10 +106,11 @@ chmod +x ./Argus-Linux-*-"$(uname -m)".AppImage
 
 ### 桌面和面板监控
 
-在设置里开启桌面或任务栏监控后，Argus 会将对应组件写入当前用户的数据目录，监控值通过会话 D-Bus 更新。
+**目前仅支持 KDE Plasma 6 的桌面和任务栏小组件。** Argus 启动时检测桌面环境。在 GNOME、Xfce 等其他桌面或无法识别的会话中，两个小组件均禁用，已保存的偏好会保留。系统托盘独立于小组件。
 
-- Plasma 6 会尝试将组件放到主屏桌面和已有面板。若自动添加受限，可在「添加小部件」中搜索 Argus 系统监控。
-- GNOME Shell 45–50 的扩展仍在测试。首次启用监控后，若顶栏未出现读数，请注销后重新登录，在「扩展」中打开 Argus Monitor，或运行 `gnome-extensions enable monitor@argus-linux`。桌面监控在背景层，任务栏监控在顶栏右侧。独立托盘图标需要支持 StatusNotifierItem 的扩展，例如 AppIndicator。
+桌面监控由 Argus 自行绘制。开启任务栏监控后，Argus 将小部件安装到当前用户的数据目录，尝试添加到已有面板，并通过会话 D-Bus 更新读数。若自动添加受限，可在 Plasma 的「添加小部件」中搜索「Argus 系统监控」。
+
+欢迎社区为其他桌面环境贡献支持！请在 [小组件入口](src-gpui/src/linux/widgets.rs) 注册桌面检测与显示方式。面板集成可参考 [KDE 后端](src-gpui/src/linux/widget/kde.rs) 实现 `PanelBackend`，复用已有的读数和 D-Bus 更新逻辑。
 
 ### Linux GPU 使用率
 
@@ -189,6 +190,8 @@ cargo test -p argus-view-logic --lib
 Choose `amd64` / `x86_64` for Intel or AMD PCs and `arm64` / `aarch64` for 64-bit ARM. ARM64 desktop rendering and hardware telemetry still need testing on physical machines.
 
 This community port of [Ray-lea/Argus](https://github.com/Ray-lea/Argus) v0.10.1 brings the GPUI interface to Linux with KDE tray integration, systemd controls and Intel, AMD and NVIDIA monitoring. Signal operations require pidfd support and verify the process start time again after polkit authorization.
+
+Desktop and panel widgets currently support **KDE Plasma 6 only**. Argus disables them on other or unrecognized desktops and preserves saved preferences. Community contributions for other desktop environments are welcome. See the [widget interface](src-gpui/src/linux/widgets.rs) and [KDE implementation](src-gpui/src/linux/widget/kde.rs).
 
 NVIDIA charts show driver-reported GPU, video encode and video decode activity. Memory activity measures time spent reading or writing memory. Per-process SM usage comes from `nvidia-smi pmon`. We welcome reports on mixed GPU systems, suspend/resume and GNOME Wayland.
 

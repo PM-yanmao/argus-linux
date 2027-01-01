@@ -311,8 +311,8 @@ impl Desktop {
             }
             // As `sync_monitors` and `shell::apply_taskbar_monitor` decide.
             let desktop =
-                settings.desktop_monitor.enabled && !settings.desktop_monitor.metrics.is_empty();
-            let taskbar = settings.taskbar_monitor.enabled;
+                crate::frontend::desktop_widget_supported() && settings.desktop_monitor.enabled && !settings.desktop_monitor.metrics.is_empty();
+            let taskbar = crate::frontend::panel_widget_supported() && settings.taskbar_monitor.enabled;
             (desktop || taskbar).then_some((desktop, taskbar))
         }
     }

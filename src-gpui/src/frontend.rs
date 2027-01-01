@@ -1431,3 +1431,17 @@ mod tests {
         }
     }
 }
+
+fn desktop_widget_supported() -> bool {
+    #[cfg(target_os = "linux")]
+    return crate::shell::widgets::supported();
+    #[cfg(not(target_os = "linux"))]
+    true
+}
+
+fn panel_widget_supported() -> bool {
+    #[cfg(target_os = "linux")]
+    return crate::shell::taskbar::supported();
+    #[cfg(not(target_os = "linux"))]
+    true
+}

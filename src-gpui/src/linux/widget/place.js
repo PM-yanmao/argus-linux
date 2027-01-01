@@ -10,6 +10,5 @@ function argusPlace(container, enabled, tag) {
         widgets.forEach(w => { if (w.readConfig("ArgusManaged", "") === "yes") w.remove(); });
     }
 }
-argusPlace(desktopForScreen(0), DESKTOP_ENABLED, "desktop");
 const candidates = panels();
 argusPlace(candidates.find(p => p.screen === 0) || candidates[0], PANEL_ENABLED, "panel");

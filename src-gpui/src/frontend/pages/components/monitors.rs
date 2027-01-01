@@ -332,6 +332,23 @@ impl Desktop {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<SectionCard> {
+        let (key, supported) = match monitor {
+            Monitor::Desktop => ("desktop", crate::frontend::desktop_widget_supported()),
+            Monitor::Taskbar => ("taskbar", crate::frontend::panel_widget_supported()),
+        };
+        if !supported {
+            let title = monitor_editor::monitor_name(monitor);
+            let status = label("common.sensorGap.unsupported");
+            let element = self.setting(
+                key,
+                self.glyph("ComponentsIcon"),
+                title.clone(),
+                None,
+                None,
+                vec![self.state_pill(status.clone(), "off")],
+            );
+            return vec![SectionCard::new(element, [title, status])];
+        }
         let mut cards = vec![self.monitor_card(monitor, window, cx)];
         if self
             .section_search_query("components", cx)
@@ -345,7 +362,7 @@ impl Desktop {
             Monitor::Taskbar => ("taskbar", &TASKBAR),
         };
         for (index, setting) in settings.iter().enumerate() {
-            if !self.offers(monitor, setting.title) {
+            if !setting.sheet.available(monitor) || !self.offers(monitor, setting.title) {
                 continue;
             }
             let sheet = setting.sheet;
@@ -570,10 +587,7 @@ impl Desktop {
         let desktop = &self.held.settings.desktop_monitor;
         type Patch = fn(bool) -> DesktopMonitorPatch;
         let mut chips: Vec<(&str, &str, &str, bool, Patch)> = Vec::new();
-        #[cfg(not(target_os = "linux"))]
         let show_topmost = true;
-        #[cfg(target_os = "linux")]
-        let show_topmost = std::env::var_os("WAYLAND_DISPLAY").is_none();
         if show_topmost {
             chips.push((
                 "desktopTopmost",

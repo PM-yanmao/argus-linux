@@ -100,6 +100,10 @@ impl Sheet {
         Self::Place,
     ];
 
+    pub(in crate::frontend) fn available(self, monitor: Monitor) -> bool {
+        !(cfg!(target_os = "linux") && monitor == Monitor::Taskbar && self == Self::Place)
+    }
+
     /// What tests know it by.
     pub fn key(self) -> &'static str {
         match self {
@@ -224,6 +228,7 @@ impl Editor {
 
     /// Goes to `sheet` of `monitor`, as far down as it was left.
     fn go(&mut self, monitor: Monitor, sheet: Sheet) {
+        let sheet = if sheet.available(monitor) { sheet } else { Sheet::Home };
         if (self.subject, self.sheet) == (monitor, sheet) {
             return;
         }
@@ -277,6 +282,13 @@ impl Desktop {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
+        let supported = match monitor {
+            Monitor::Desktop => crate::frontend::desktop_widget_supported(),
+            Monitor::Taskbar => crate::frontend::panel_widget_supported(),
+        };
+        if !supported {
+            return;
+        }
         self.show_in_editor(monitor, sheet, cx);
         if let Some(handle) = self.editor.window() {
             // A test instance's windows stay beneath the desktop's.

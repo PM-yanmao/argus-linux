@@ -16,8 +16,9 @@ impl Desktop {
     pub(super) fn sheet_tabs(&self, room: f32, cx: &mut Context<Self>) -> AnyElement {
         let p = self.nav.palette;
         let monitor = self.editor.subject;
-        let beside = room >= BESIDE * Sheet::ALL.len() as f32;
-        let tabs = Sheet::ALL.map(|sheet| {
+        let sheets = Sheet::ALL.into_iter().filter(|sheet| sheet.available(monitor));
+        let beside = room >= BESIDE * sheets.clone().count() as f32;
+        let tabs = sheets.map(|sheet| {
             let on = sheet == self.editor.sheet;
             let id = SharedString::from(format!("editor-tab-{}", sheet.key()));
             let name = sheet.name(monitor);
