@@ -52,7 +52,7 @@
 
 ## 下载与安装 / Installation
 
-前往 [GitHub Releases](https://github.com/PM-yanmao/argus-linux/releases/latest) 下载对应格式的安装包（由 GitHub Actions 自动构建）：
+前往 [GitHub Releases](https://github.com/PM-yanmao/argus-linux/releases) 下载对应格式的安装包（由 GitHub Actions 自动构建）：
 
 | 运行 `uname -m` 的结果 | DEB | RPM / AppImage |
 | --- | --- | --- |

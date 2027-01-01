@@ -275,7 +275,7 @@ impl Desktop {
             vec![auto],
         ));
         if cfg!(target_os = "linux") {
-            // Linux checks the stable GitHub release directly.
+            // Linux checks published Linux packages, including prereleases.
             return;
         }
         let notify = self.setting_toggle(

@@ -8,8 +8,7 @@ pub const REPO: &str = "https://github.com/PM-yanmao/argus-linux";
 pub(crate) fn project_url(page: &str) -> Option<String> {
     let upstream = "https://github.com/Ray-lea/Argus";
     Some(match page {
-        "download" => format!("{REPO}/releases/latest"),
-        "changelog" | "releases" => format!("{REPO}/releases"),
+        "download" | "changelog" | "releases" => format!("{REPO}/releases"),
         "issues" => format!("{REPO}/issues"),
         "discussions" => format!("{upstream}/discussions/611"),
         "languagePluginDiscussions" => {
@@ -71,32 +70,74 @@ pub fn take_relaunch_hidden(_host: &Host) -> bool {
 pub fn status(host: &Host) -> UpdateStatus {
     host.updates().0.lock().unwrap().told()
 }
-fn release_version(bytes: &[u8]) -> Result<semver::Version, String> {
-    let raw: serde_json::Value = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
-    let tag = raw["tag_name"].as_str().ok_or("Missing release tag")?;
-    semver::Version::parse(tag.strip_prefix('v').unwrap_or(tag)).map_err(|e| e.to_string())
+fn linux_version(tag: &str) -> Option<semver::Version> {
+    let v = semver::Version::parse(tag.strip_prefix('v').unwrap_or(tag)).ok()?;
+    let revision = v.pre.as_str().strip_prefix("linux.")?.parse::<u32>().ok()?;
+    (revision > 0 && v.build.is_empty()).then_some(v)
 }
 
-async fn latest() -> Result<semver::Version, String> {
-    let client = reqwest::Client::builder()
-        .user_agent(concat!("Argus/", env!("CARGO_PKG_VERSION")))
-        .timeout(std::time::Duration::from_secs(20))
-        .build()
-        .map_err(|e| e.to_string())?;
+fn release_version(bytes: &[u8]) -> Result<semver::Version, String> {
+    let releases: Vec<serde_json::Value> =
+        serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+    releases
+        .iter()
+        .filter(|r| r["draft"] == false && r["assets"].as_array().is_some_and(|a| !a.is_empty()))
+        .filter_map(|r| linux_version(r["tag_name"].as_str()?))
+        .max()
+        .ok_or_else(|| "No published Linux packages found".into())
+}
+
+// The public release page remains available when the anonymous API quota is
+// exhausted. The Atom feed also lists bare tags while packages are building.
+fn page_version(bytes: &[u8]) -> Result<semver::Version, String> {
+    let html = std::str::from_utf8(bytes).map_err(|e| e.to_string())?;
+    let prefix = format!("src=\"{REPO}/releases/expanded_assets/");
+    html.split("<include-fragment ")
+        .skip(1)
+        .filter_map(|part| {
+            let (attrs, _) = part.split_once('>')?;
+            let (_, link) = attrs.split_once(&prefix)?;
+            linux_version(link.split_once('"')?.0)
+        })
+        .max()
+        .ok_or_else(|| "No published Linux packages found".into())
+}
+
+async fn fetch(client: &reqwest::Client, url: &str) -> Result<Vec<u8>, String> {
     let mut response = client
-        .get("https://api.github.com/repos/PM-yanmao/argus-linux/releases/latest")
+        .get(url)
         .send()
         .await
         .and_then(|r| r.error_for_status())
         .map_err(|e| e.to_string())?;
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(|e| e.to_string())? {
-        if bytes.len() + chunk.len() > MAX_NOTES_FILE_BYTES {
+        if bytes.len() + chunk.len() > 2 * 1024 * 1024 {
             return Err("Release metadata too large".into());
         }
         bytes.extend_from_slice(&chunk);
     }
-    release_version(&bytes)
+    Ok(bytes)
+}
+
+async fn latest() -> Result<semver::Version, String> {
+    let client = reqwest::Client::builder()
+        .user_agent(concat!("Argus/", env!("CARGO_PKG_VERSION")))
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let api = "https://api.github.com/repos/PM-yanmao/argus-linux/releases?per_page=10";
+    if let Ok(version) = fetch(&client, api)
+        .await
+        .and_then(|data| release_version(&data))
+    {
+        return Ok(version);
+    }
+    page_version(&fetch(&client, &format!("{REPO}/releases")).await?)
+}
+
+fn newer_than_build(version: &semver::Version, build: &str) -> bool {
+    semver::Version::parse(build).is_ok_and(|local| version.cmp_precedence(&local).is_gt())
 }
 
 fn publish(host: &Host) {
@@ -131,8 +172,7 @@ pub async fn check(host: &Host) {
             };
             match result {
                 Ok(v) => {
-                    report.state = if v > semver::Version::parse(env!("CARGO_PKG_VERSION")).unwrap()
-                    {
+                    report.state = if newer_than_build(&v, env!("ARGUS_VERSION")) {
                         UpdatePhase::Available
                     } else {
                         UpdatePhase::UpToDate
@@ -165,8 +205,12 @@ pub fn language_changed(_host: &Host) {}
 pub fn normalize_proxy(proxy: &str) -> Result<String, String> {
     Ok(proxy.trim().to_owned())
 }
-pub fn open_release_page(_version: &str, _portable: bool) -> Result<(), String> {
-    crate::shell::open_url(&format!("{REPO}/releases"))
+pub fn open_release_page(version: &str, _portable: bool) -> Result<(), String> {
+    let url = linux_version(version).map_or_else(
+        || format!("{REPO}/releases"),
+        |v| format!("{REPO}/releases/tag/v{v}"),
+    );
+    crate::shell::open_url(&url)
 }
 #[path = "../updater/notes.rs"]
 mod notes;
@@ -177,13 +221,34 @@ pub fn unasked_checks_allowed(check: bool, onboarding: u32) -> bool {
 
 #[test]
 fn release_tags() {
-    assert_eq!(
-        release_version(br#"{"tag_name":"v1.2.3"}"#)
-            .unwrap()
-            .to_string(),
-        "1.2.3"
+    let v = release_version(
+        br#"[
+        {"tag_name":"v0.10.1-linux.9","draft":false,"assets":[{}]},
+        {"tag_name":"v0.10.1-linux.12","draft":false,"prerelease":true,"assets":[{}]},
+        {"tag_name":"v0.10.1-linux.13","draft":true,"assets":[{}]},
+        {"tag_name":"v0.10.1-linux.14","draft":false,"assets":[]},
+        {"tag_name":"v9.0.0","draft":false,"assets":[{}]}
+    ]"#,
+    )
+    .unwrap();
+    assert_eq!(v.to_string(), "0.10.1-linux.12");
+    assert!(newer_than_build(&v, "0.10.1-linux.11+dev"));
+    assert!(!newer_than_build(&v, "0.10.1-linux.12+dev"));
+    assert!(!newer_than_build(&v, "0.10.1-linux.13"));
+    assert!(linux_version("v0.10.1-linux.12/other").is_none());
+}
+
+#[test]
+fn release_page_ignores_bare_tags_and_other_repositories() {
+    let page = format!(
+        r#"<a href="{REPO}/releases/tag/v0.10.1-linux.99"></a>
+        <include-fragment src="https://github.com/other/repo/releases/expanded_assets/v9.0.0-linux.1">
+        <include-fragment loading="lazy" src="{REPO}/releases/expanded_assets/v0.10.1-linux.11">"#
     );
-    assert!(release_version(br#"{"tag_name":"not-a-version"}"#).is_err());
+    assert_eq!(
+        page_version(page.as_bytes()).unwrap().to_string(),
+        "0.10.1-linux.11"
+    );
 }
 
 #[cfg(test)]
@@ -197,7 +262,7 @@ mod linux_link_tests {
             ("issues", "issues"),
             ("releases", "releases"),
             ("changelog", "releases"),
-            ("download", "releases/latest"),
+            ("download", "releases"),
         ] {
             assert_eq!(project_url(page), Some(format!("{REPO}/{path}")));
         }
@@ -209,4 +274,22 @@ mod linux_link_tests {
             assert!(project_url(key).is_none());
         }
     }
+}
+
+#[test]
+#[ignore = "requires network access to GitHub"]
+fn published_linux_release_is_discoverable() {
+    crate::async_runtime::block_on(async {
+        let version = latest().await.unwrap();
+        let client = reqwest::Client::builder()
+            .user_agent("Argus update integration test")
+            .timeout(std::time::Duration::from_secs(20))
+            .build()
+            .unwrap();
+        let page = fetch(&client, &format!("{REPO}/releases")).await.unwrap();
+        let fallback = page_version(&page).unwrap();
+        println!("Update check {version}, public release page {fallback}");
+        assert!(version >= linux_version("0.10.1-linux.11").unwrap());
+        assert!(fallback >= linux_version("0.10.1-linux.11").unwrap());
+    });
 }

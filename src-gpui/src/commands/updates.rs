@@ -117,6 +117,9 @@ pub fn open_help(help: crate::help::Help) -> Result<(), String> {
 
 /// Opens the newest release on GitHub, with the installer among its files.
 pub fn open_latest_release() -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    return open_project_page("releases".into());
+    #[cfg(not(target_os = "linux"))]
     app_commands::open_latest_release(&HostShellPort(None), updater::REPO)
 }
 
