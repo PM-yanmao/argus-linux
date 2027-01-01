@@ -203,8 +203,7 @@ struct TrayHandle {
 
 enum TrayMsg {
     Visibility(bool),
-    Tooltip(String),
-    Chart(Option<(Vec<u8>, String)>),
+    Sample(reading::Sample),
     LanguageChanged,
     Shutdown,
 }
@@ -289,74 +288,24 @@ pub(crate) fn start(host: &Host) {
         });
 }
 
-// StatusNotifierItem accepts ARGB pixels in network byte order.
-type Chart = (Vec<u8>, String);
-static CHART: Mutex<Option<Chart>> = Mutex::new(None);
-
-pub(super) fn chart(groups: &[super::TaskbarGroup]) {
-    let slot = tray_slot().lock().unwrap();
-    let Some(handle) = slot.as_ref() else { return };
-    let mut pixels = [255u8, 25, 32, 46].repeat(32 * 32);
-    let mut labels = Vec::new();
-    for (index, group) in groups.iter().enumerate() {
-        labels.extend(
-            group
-                .cells
-                .iter()
-                .map(|c| format!("{} {}", c.label, c.value)),
-        );
-        if index >= 3 {
-            continue;
-        }
-        let color = [
-            [255, 68, 211, 255],
-            [255, 129, 228, 149],
-            [255, 255, 188, 83],
-        ][index];
-        for (offset, v) in group.history.iter().rev().take(32).enumerate() {
-            if !v.is_finite() {
-                continue;
-            }
-            let y = 29 - (v.clamp(0., 1.) * 27.).round() as usize;
-            for row in y..y + 3 {
-                let i = 4 * (row * 32 + 31 - offset);
-                pixels[i..i + 4].copy_from_slice(&color);
-            }
-        }
-    }
-    let data = (!labels.is_empty()).then(|| {
-        if !groups.iter().take(3).any(|g| !g.history.is_empty()) {
-            pixels.clear();
-        }
-        (pixels, labels.join(" · "))
-    });
-    let _ = handle.tx.try_send(TrayMsg::Chart(data));
-}
-
+#[path = "live_icon.rs"]
+mod live_icon;
+#[path = "../shell/tray/reading.rs"]
+mod reading;
+static ICON: Mutex<Vec<u8>> = Mutex::new(Vec::new());
 pub(crate) fn update_reading(snapshot: &Snapshot) {
     let slot = tray_slot().lock().unwrap();
-    let Some(handle) = slot.as_ref() else {
-        return;
-    };
+    let Some(handle) = slot.as_ref() else { return };
+    let mut last = handle.last_reading.lock().unwrap();
     let now = Instant::now();
-    {
-        let mut last = handle.last_reading.lock().unwrap();
-        if last.is_some_and(|t| now.saturating_duration_since(t) < Duration::from_secs(2)) {
-            return;
-        }
-        *last = Some(now);
+    if last.is_some_and(|t| now.saturating_duration_since(t) < Duration::from_millis(400)) {
+        return;
     }
-    let cpu = snapshot.system.cpu.clamp(0.0, 100.0);
-    let mem = if snapshot.system.mem_total > 0 {
-        (snapshot.system.mem_used as f64 / snapshot.system.mem_total as f64 * 100.0)
-            .clamp(0.0, 100.0)
-    } else {
-        0.0
-    };
-    let line = format!("CPU {cpu:.0}% · RAM {mem:.0}%");
-    let _ = handle.tx.try_send(TrayMsg::Tooltip(line));
+    *last = Some(now);
+    let _ = handle
+        .tx
+        .try_send(TrayMsg::Sample(reading::Sample::from(snapshot)));
 }
-
 pub(crate) fn refresh_language() {
     let slot = tray_slot().lock().unwrap();
     if let Some(handle) = slot.as_ref() {
@@ -437,28 +386,21 @@ impl StatusNotifierItem {
 
     #[zbus(property)]
     fn icon_name(&self) -> &'static str {
-        if CHART
-            .lock()
-            .unwrap()
-            .as_ref()
-            .is_some_and(|c| !c.0.is_empty())
-        {
-            ""
-        } else {
+        if ICON.lock().unwrap().is_empty() {
             APP_ID
+        } else {
+            ""
         }
     }
-
     #[zbus(property)]
     fn icon_pixmap(&self) -> Vec<(i32, i32, Vec<u8>)> {
-        if let Some((pixels, _)) = CHART.lock().unwrap().as_ref()
-            && !pixels.is_empty()
-        {
-            return vec![(32, 32, pixels.clone())];
+        let pixels = ICON.lock().unwrap();
+        if pixels.is_empty() {
+            self.shared.pixmap.clone()
+        } else {
+            vec![(32, 32, pixels.clone())]
         }
-        self.shared.pixmap.clone()
     }
-
     #[zbus(property)]
     fn overlay_icon_name(&self) -> &'static str {
         ""
@@ -769,7 +711,20 @@ async fn run_tray(host: Host, rx: smol::channel::Receiver<TrayMsg>) {
 
     let mut owner = None;
     let mut poll = Instant::now();
+    let mut live = live_icon::Live::default();
+    let mut pending = None;
+    ICON.lock().unwrap().clear();
     loop {
+        if let Some(pixels) = live.update(&shared.host.settings().get(), pending.take()) {
+            *ICON.lock().unwrap() = pixels;
+            if let Ok(iface) = conn
+                .object_server()
+                .interface::<_, StatusNotifierItem>("/StatusNotifierItem")
+                .await
+            {
+                let _ = StatusNotifierItem::new_icon(iface.signal_emitter()).await;
+            }
+        }
         if Instant::now() >= poll {
             let current = watcher_owner(&conn).await;
             let ready = current.is_some() && register(&conn, &unique_name, current == owner).await;
@@ -778,7 +733,7 @@ async fn run_tray(host: Host, rx: smol::channel::Receiver<TrayMsg>) {
             poll = Instant::now() + Duration::from_secs(3);
         }
         let Some(msg) = smol::future::race(async { Some(rx.recv().await) }, async {
-            smol::Timer::at(poll).await;
+            smol::Timer::at(live.deadline(poll)).await;
             None
         })
         .await
@@ -800,23 +755,9 @@ async fn run_tray(host: Host, rx: smol::channel::Receiver<TrayMsg>) {
                     .await;
                 }
             }
-            TrayMsg::Chart(data) => {
-                *CHART.lock().unwrap() = data;
-                if let Ok(iface) = conn
-                    .object_server()
-                    .interface::<_, StatusNotifierItem>("/StatusNotifierItem")
-                    .await
-                {
-                    let _ = StatusNotifierItem::new_icon(iface.signal_emitter()).await;
-                }
-            }
-            TrayMsg::Tooltip(text) => {
-                let text = CHART
-                    .lock()
-                    .unwrap()
-                    .as_ref()
-                    .map(|c| c.1.clone())
-                    .unwrap_or(text);
+            TrayMsg::Sample(sample) => {
+                pending = Some(sample);
+                let text = sample.title();
                 *shared.tooltip.lock().unwrap() = text;
                 if let Ok(iface) = conn
                     .object_server()

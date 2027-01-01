@@ -1845,6 +1845,8 @@ impl Desktop {
                 size(px(Kind::Panel.width()), px(Kind::Panel.guess())),
                 cx,
             )),
+            #[cfg(target_os = "linux")]
+            window_decorations: Some(gpui_kit::gpui::WindowDecorations::Client),
             titlebar: None,
             focus: false,
             show: false,

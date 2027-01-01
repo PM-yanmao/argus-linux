@@ -1,0 +1,7 @@
+{
+  "uuid": "monitor@argus-linux",
+  "name": "Argus Monitor",
+  "description": "Show the desktop and top bar readings selected in Argus.",
+  "shell-version": ["45", "46", "47", "48", "49", "50"],
+  "version": 1
+}

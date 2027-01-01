@@ -104,6 +104,13 @@ chmod +x ./Argus-Linux-*-"$(uname -m)".AppImage
 | AMD 核显/独显（`amdgpu`）/ AMD NPU（`amdxdna`） | ⚠️ 已按内核接口实现，尚未真机测试，欢迎提交反馈 |
 | GNOME / X11 桌面环境 | ⚠️ 已支持基础运行，无边框窗口与阴影细节欢迎实测反馈 |
 
+### 桌面和面板监控
+
+在设置里开启桌面或任务栏监控后，Argus 会将对应组件写入当前用户的数据目录，监控值通过会话 D-Bus 更新。
+
+- Plasma 6 会尝试将组件放到主屏桌面和已有面板。若自动添加受限，可在「添加小部件」中搜索 Argus 系统监控。
+- GNOME Shell 45–50 的扩展仍在测试。首次启用监控后，若顶栏未出现读数，请注销后重新登录，在「扩展」中打开 Argus Monitor，或运行 `gnome-extensions enable monitor@argus-linux`。桌面监控在背景层，任务栏监控在顶栏右侧。独立托盘图标需要支持 StatusNotifierItem 的扩展，例如 AppIndicator。
+
 ### Linux GPU 使用率
 
 - Intel Xe 和 i915 默认汇总当前用户可读的 DRM 客户端。按 PCI 地址和客户端 ID 去重，按引擎分别计算周期或时间增量，取最忙引擎作为总使用率。首次读数需要两个样本。其他用户和短生命周期进程可能漏计。GT 非空闲时间仅作电源状态参考。

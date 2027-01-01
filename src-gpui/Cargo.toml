@@ -61,6 +61,7 @@ gpui_windows = { package = "gpui_platform_windows", version = "=0.3.0", default-
 windows-sys = { version = "0.61.2", features = ["Win32_System_SystemServices"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+cosmic-text = "0.19"
 libc = "0.2"
 zbus = "5"
 x11rb = "0.13"

@@ -1,0 +1,14 @@
+{
+    "KPackageStructure":"Plasma/Applet",
+    "KPlugin":{
+        "Id":"dev.argus.monitor",
+        "Name":"Argus Monitor",
+        "Name[zh_CN]":"Argus 系统监控",
+        "Description":"Live desktop and panel readings from Argus",
+        "Icon":"dev.argus.taskmanager",
+        "Category":"System Information",
+        "License":"AGPL-3.0-or-later",
+        "Version":"1.0.0"
+    },
+    "X-Plasma-API-Minimum-Version":"6.0"
+}

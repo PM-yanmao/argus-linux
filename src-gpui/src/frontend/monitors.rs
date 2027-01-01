@@ -1069,6 +1069,8 @@ impl Desktop {
     fn update_desk_monitor(&mut self, cx: &mut Context<Self>) {
         let desktop = self.held.settings.desktop_monitor.clone();
         let wanted = desktop.shown();
+        #[cfg(target_os = "linux")]
+        let wanted = wanted && !crate::shell::widgets::desktop();
         if !wanted {
             if let Some(Open { window, .. }) = self.monitors.desk.take() {
                 crate::shell::set_desktop_monitor_shown(false);
@@ -1139,6 +1141,11 @@ impl Desktop {
                 size(px(width), px(height)),
                 cx,
             )),
+            #[cfg(target_os = "linux")]
+            window_decorations: Some(gpui_kit::gpui::WindowDecorations::Client),
+            #[cfg(target_os = "linux")]
+            titlebar: None,
+            #[cfg(not(target_os = "linux"))]
             titlebar: Some(TitlebarOptions {
                 title: Some(label("components.desktop.title").into()),
                 appears_transparent: true,
@@ -1418,6 +1425,11 @@ impl Desktop {
     /// they change (the taskbar monitor is attached by the shell as the
     /// main window is made).
     pub(in crate::frontend) fn refresh_monitors(&mut self, cx: &mut Context<Self>) {
+        #[cfg(target_os = "linux")]
+        if self.monitors.sampled && self.held.settings.desktop_monitor.shown()
+            && crate::shell::widgets::desktop() == self.monitors.desk.is_some() {
+            self.update_desk_monitor(cx);
+        }
         if !self.monitors.sampled {
             self.monitors.sampled = true;
             // After this update: a fixture's samples come in while the main

@@ -62,6 +62,8 @@ impl Desktop {
         let test = self.options.test;
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
+            #[cfg(target_os = "linux")]
+            window_decorations: Some(gpui_kit::gpui::WindowDecorations::Client),
             focus: !test,
             show: !test,
             app_id: Some(self.options.identifier.clone()),

@@ -1,7 +1,17 @@
 //! Linux shell / tray / desktop integration.
 
+#[path = "../shell/pixels.rs"]
+mod pixels;
+#[path = "../shell/tray_icon.rs"]
+mod tray_icon;
+pub fn app_title() -> String {
+    argus_app::config::app_title()
+}
+
 #[path = "tray.rs"]
 pub(crate) mod tray;
+#[path = "widgets.rs"]
+pub(crate) mod widgets;
 
 use std::time::Duration;
 
@@ -225,9 +235,6 @@ pub(crate) mod taskbar {
     static ENABLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     pub(super) fn enable(on: bool) {
         ENABLED.store(on, std::sync::atomic::Ordering::Release);
-        if !on {
-            super::tray::chart(&[]);
-        }
     }
     pub(crate) fn supported() -> bool {
         std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_some()
@@ -296,9 +303,7 @@ pub(crate) fn set_tray_update(_host: &Host, _version: Option<&str>) {}
 pub(crate) fn notify_update(_title: &str, _body: &str) {}
 
 pub(crate) fn set_taskbar_readings(groups: Vec<TaskbarGroup>, _format: ValueFormat) {
-    if taskbar::on() {
-        tray::chart(&groups);
-    }
+    let _ = groups;
 }
 
 pub(crate) fn show_main(host: &Host) {
@@ -406,7 +411,7 @@ pub(crate) fn desk_monitor_rect() -> Option<[i32; 4]> {
 }
 
 pub(crate) fn taskbar_window_count() -> usize {
-    0
+    usize::from(widgets::panel())
 }
 
 pub(crate) fn test_tray_delay() -> Option<Duration> {
@@ -414,7 +419,7 @@ pub(crate) fn test_tray_delay() -> Option<Duration> {
 }
 
 pub(crate) fn taskbar_monitor_on() -> Option<(String, bool)> {
-    None
+    widgets::panel().then(|| (String::new(), true))
 }
 
 pub(crate) fn taskbar_monitor_anchor() -> Option<Anchor> {
@@ -473,6 +478,8 @@ pub(crate) fn taskbar_place(_monitor: &TaskbarMonitor) -> TaskbarPlace {
     TaskbarPlace::Tray
 }
 
+#[path = "preview.rs"]
+mod preview;
 pub(crate) fn taskbar_preview(
     _groups: &[TaskbarGroup],
     _look: TaskbarLook,
@@ -480,10 +487,12 @@ pub(crate) fn taskbar_preview(
     _light: bool,
     _scale: f32,
 ) -> Option<TaskbarPreview> {
-    None
+    preview::draw(_groups, _look, _family, _light, _scale)
 }
 
-pub(crate) fn clear_preview_painter() {}
+pub(crate) fn clear_preview_painter() {
+    preview::clear();
+}
 
 pub(crate) fn rest_on_test_taskbar(_target: TaskbarTarget) -> Option<(TaskbarTarget, Anchor)> {
     None

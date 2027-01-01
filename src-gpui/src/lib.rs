@@ -504,6 +504,10 @@ pub fn run() -> anyhow::Result<()> {
     if instance::install(&host).is_err() {
         argus_core::diagnostics::warn("single-instance listener", "could not bind");
     }
+    #[cfg(target_os = "linux")]
+    if !options.test {
+        shell::widgets::start(&host);
+    }
     let state = host.app();
     if record_history {
         state.sampler.send(Control::SetHistoryOptions(
