@@ -2,7 +2,7 @@
 
 Name:           argus-taskmanager
 Version:        0.10.1
-Release:        10%{?dist}
+Release:        11%{?dist}
 Summary:        Native system monitor and task manager
 License:        AGPL-3.0-or-later
 URL:            https://github.com/PM-yanmao/argus-linux

@@ -258,6 +258,11 @@ jobs:
           Choose amd64/x86_64 for Intel and AMD PCs, or arm64/aarch64 for 64-bit ARM Linux.
           ARM64 packages are built and tested on native CI runners. Physical ARM desktop and GPU testing is pending.
 
+          ### v0.10.1-linux.11
+
+          - **Linux 体验与修复**：支持 Wayland 全局热键（XDG Desktop Portal `GlobalShortcuts`，默认 `Ctrl+Alt+M`）；修复核心亲和性“全部核心”误报为“无法读取”与 `EINVAL`；无可用系统托盘时点击关闭按钮直接正常退出；补齐进程 `command_line`/`architecture`、启动项发布者推断、线程 `wchan` 等待原因、显示器信息等；优化 `zh-CN`/`en-US` 跨平台“系统”通用文案并隐藏 Windows 专属提示。 / Wayland global hotkeys via XDG `GlobalShortcuts` portal (default `Ctrl+Alt+M`); fix affinity normalization and `EINVAL`; quit cleanly on close when no tray is available; add Linux `command_line`/`architecture`, startup publisher, thread `wchan`, display info; refine OS-neutral `zh-CN`/`en-US` copy and hide Windows-only hints.
+          - **合入上游 `Ray-lea/Argus` 改进（跳过 AI MCP）**：性能页设备栏显示 CPU 温度（#999）、性能页显示 NPU 内存/驱动/物理位置（#1069）、悬停查看设备繁忙应用（#645）、桌面监控按设备和等级着色（#818）、进程检查器句柄类型筛选（#1195）、升级 `zbus` 至 `6.10.0`（#1249）、非 Windows 采集层测试编译修复（#1250），以及历史图表局部刷新、进程选中防闪烁、应用搜索折叠、低阈值告警解除、曲线动画、服务非拉丁字母定位等修复。 / Backport upstream `Ray-lea/Argus` improvements (excluding AI MCP): CPU temp in rail (#999), NPU memory/driver/location (#1069), busy apps hover card (#645), per-device/level monitor colors (#818), inspector handle filters (#1195), `zbus` 6.10.0 (#1249), non-Windows telemetry test compilation (#1250), plus chart/selection/search/alert/animation/type-ahead fixes.
+
           ### v0.10.1-linux.10
 
           - 修复 NVIDIA 混合显卡每进程统计嵌套错误、fdinfo 重置卡死 0%、RAPL 排序、AMD Tdie/Tccd 温度归类、进程 I/O 与磁盘 I/O 混用、`comm` 15 字节截断及 `lookup_username` 解析等数据采集缺陷。 / Fix NVIDIA hybrid per-process nesting, fdinfo reset freeze, RAPL ordering, AMD Tdie/Tccd sensors, process vs disk I/O separation, 15-byte `comm` truncation, and `lookup_username` parsing.
