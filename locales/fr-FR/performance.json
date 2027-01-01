@@ -338,6 +338,8 @@
     "ranks": "Rangs",
     "widths": "Largeur utile / totale",
     "voltage": "Tension configurée",
+    "spdMinimum": "Timings minimaux",
+    "spdNoCrc": "CRC non fourni",
     "timings": "Timings mémoire actuels",
     "cycles": "Cycles d’horloge",
     "temperatures": "Températures mémoire",
@@ -428,6 +430,7 @@
       "serviceOutdated": "Pour afficher plus de données SMART, mettez à jour le service privilégié dans Paramètres → Autorisations.",
       "smartDisabled": "SMART est désactivé sur cet appareil."
     },
+    "noNvmeLog": "Journal de santé SMART NVMe indisponible.",
     "vendorDriver": "Ce disque est géré par le pilote de stockage du fabricant ({driver}). Les requêtes d’état peuvent amener certains de ces pilotes à déstabiliser Windows ; Argus ne lit donc l’état et la température que par le pilote NVMe fourni avec Windows.",
     "device": "Informations sur le périphérique",
     "model": "Modèle",

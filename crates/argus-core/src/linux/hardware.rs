@@ -13,8 +13,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use crate::collector::HardwareSource;
 use crate::gpu_process::{GpuAdapters, GpuMemoryLayout};
 use crate::hardware::disk_details::{
-    DiskDetails, DiskIdentity, DiskQuery, DiskQueryState, DiskQueryStatus, NvmeHealth,
-    NvmeTemperature, PcieLink, PcieLinkRate,
+    DiskDetails, DiskIdentity, DiskQuery, DiskQueryState, DiskQueryStatus, PcieLink, PcieLinkRate,
 };
 use crate::hardware::{
     BatteryInfo, BatteryStats, CoreTemperature, CpuCoreSensors, CpuFanReading, CpuInfo, CpuMetric,
@@ -2039,12 +2038,17 @@ fn read_disk_mounts(whole_disks: &[String]) -> HashMap<String, Vec<String>> {
         .collect()
 }
 
+fn nvme_controller(name: &str) -> Option<&str> {
+    let (ctrl, ns) = name.rsplit_once('n')?;
+    let index = ctrl.strip_prefix("nvme")?;
+    let numeric = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    (numeric(index) && numeric(ns)).then_some(ctrl)
+}
+
 fn find_disk_hwmon_temps(disk_name: &str) -> (Option<PathBuf>, Option<PathBuf>) {
     let sys_dev = Path::new("/sys/block").join(disk_name).join("device");
     let mut candidates = vec![sys_dev.clone()];
-    if disk_name.starts_with("nvme")
-        && let Some((ctrl, _)) = disk_name.split_once('n')
-    {
+    if let Some(ctrl) = nvme_controller(disk_name) {
         candidates.push(Path::new("/sys/class/nvme").join(ctrl));
     }
     for base in candidates {
@@ -2233,7 +2237,7 @@ fn sample_disks(
     out
 }
 
-/// On-demand Linux disk identity & basic NVMe health from sysfs/hwmon.
+/// On-demand Linux disk identity from sysfs. Live temperatures come from sample_disks.
 pub fn disk_details(index: u32) -> DiskDetails {
     let queried_at = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -2254,10 +2258,7 @@ pub fn disk_details(index: u32) -> DiskDetails {
     };
 
     let sys = Path::new("/sys/block").join(name);
-    let nvme_ctrl = name
-        .starts_with("nvme")
-        .then(|| name.split_once('n').map(|(c, _)| Path::new("/sys/class/nvme").join(c)))
-        .flatten();
+    let nvme_ctrl = nvme_controller(name).map(|c| Path::new("/sys/class/nvme").join(c));
 
     let model = read_trimmed(&sys.join("device/model"))
         .or_else(|| nvme_ctrl.as_ref().and_then(|c| read_trimmed(&c.join("model"))));
@@ -2315,68 +2316,12 @@ pub fn disk_details(index: u32) -> DiskDetails {
         })
     });
 
-    let mut queries = vec![DiskQueryStatus {
+    // hwmon reports temperature only. Do not invent a SMART log with 100% life.
+    let queries = vec![DiskQueryStatus {
         query: DiskQuery::Identity,
         state: DiskQueryState::Ready,
         win32_error: None,
     }];
-    let nvme_health = nvme_ctrl.as_ref().and_then(|ctrl| {
-        let h = first_hwmon_dir(ctrl)?;
-        let comp = read_trimmed(&h.join("temp1_input")).and_then(|s| parse_hwmon_temp_millic(&s))?;
-        let to_temp = |c: Option<f32>| match c {
-            Some(celsius) => {
-                let rounded = celsius.round();
-                NvmeTemperature {
-                    kelvin: (rounded + 273.15).round().max(0.0) as u16,
-                    celsius: Some(rounded),
-                }
-            }
-            None => NvmeTemperature {
-                kelvin: 0,
-                celsius: None,
-            },
-        };
-        let mut sensors = [NvmeTemperature {
-            kelvin: 0,
-            celsius: None,
-        }; 8];
-        for (i, slot) in sensors.iter_mut().enumerate() {
-            let p = h.join(format!("temp{}_input", i + 2));
-            if let Some(c) = read_trimmed(&p).and_then(|s| parse_hwmon_temp_millic(&s)) {
-                *slot = to_temp(Some(c));
-            }
-        }
-        queries.push(DiskQueryStatus {
-            query: DiskQuery::NvmeHealth,
-            state: DiskQueryState::Ready,
-            win32_error: None,
-        });
-        Some(NvmeHealth {
-            scope: "controller".into(),
-            critical_warning: 0,
-            temperature: to_temp(Some(comp)),
-            available_spare_percent: None,
-            spare_threshold_percent: None,
-            percentage_used: 0,
-            remaining_life_percent: 100,
-            data_units_read: crate::hardware::disk_details::DiskCounter(0),
-            data_units_written: crate::hardware::disk_details::DiskCounter(0),
-            host_read_bytes: None,
-            host_written_bytes: None,
-            host_read_commands: crate::hardware::disk_details::DiskCounter(0),
-            host_write_commands: crate::hardware::disk_details::DiskCounter(0),
-            controller_busy_minutes: crate::hardware::disk_details::DiskCounter(0),
-            power_cycles: crate::hardware::disk_details::DiskCounter(0),
-            power_on_hours: crate::hardware::disk_details::DiskCounter(0),
-            unsafe_shutdowns: crate::hardware::disk_details::DiskCounter(0),
-            media_errors: crate::hardware::disk_details::DiskCounter(0),
-            error_log_entries: crate::hardware::disk_details::DiskCounter(0),
-            warning_temperature_minutes: 0,
-            critical_temperature_minutes: 0,
-            temperature_sensors: sensors,
-            thermal_management: None,
-        })
-    });
 
     DiskDetails {
         index,
@@ -2397,7 +2342,6 @@ pub fn disk_details(index: u32) -> DiskDetails {
         trim_enabled,
         pcie_link,
         driver: disk_driver_name(name),
-        nvme_health,
         via_service: false,
         queries,
         ..Default::default()
@@ -3474,6 +3418,15 @@ mod tests {
         let sample = "drm-pdev: 0000:01:00.0\ndrm-client-id: 1\ndrm-memory-vram: 4 MiB\ndrm-resident-vram: 0 KiB\ndrm-total-vram: 8 MiB\ndrm-memory-gtt: 3 MiB\ndrm-resident-gtt: 2 MiB";
         let (_, _, dedicated, shared) = parse_drm_fdinfo(sample).unwrap();
         assert_eq!((dedicated, shared), (0, 2 * 1024 * 1024));
+    }
+
+    #[test]
+    fn nvme_namespaces_resolve_to_their_controller() {
+        assert_eq!(nvme_controller("nvme0n1"), Some("nvme0"));
+        assert_eq!(nvme_controller("nvme12n34"), Some("nvme12"));
+        for invalid in ["nvme0n1p1", "nvmen1", "nvme0n", "sda"] {
+            assert_eq!(nvme_controller(invalid), None);
+        }
     }
 
     #[test]

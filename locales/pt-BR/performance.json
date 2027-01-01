@@ -338,6 +338,8 @@
     "ranks": "Ranks",
     "widths": "Largura de dados / total",
     "voltage": "Tensão configurada",
+    "spdMinimum": "Tempos mínimos",
+    "spdNoCrc": "CRC não fornecido",
     "timings": "Temporizações atuais",
     "cycles": "Ciclos de clock",
     "temperatures": "Temperaturas da memória",
@@ -428,6 +430,7 @@
       "serviceOutdated": "Atualize o serviço privilegiado em Configurações → Permissões para ver mais dados SMART.",
       "smartDisabled": "O SMART está desativado neste dispositivo."
     },
+    "noNvmeLog": "Registro de integridade SMART do NVMe indisponível.",
     "vendorDriver": "Este disco é gerenciado pelo driver de armazenamento do fabricante ({driver}). Consultas de integridade podem fazer com que alguns desses drivers desestabilizem o Windows; por isso, o Argus só lê a integridade e a temperatura pelo driver NVMe incluído no Windows.",
     "device": "Informações do dispositivo",
     "model": "Modelo",

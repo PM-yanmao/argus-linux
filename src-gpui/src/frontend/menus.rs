@@ -2629,12 +2629,12 @@ mod tests {
             let menu = Desktop::batch_items(&members, &base, ready, None);
             let panel = menu.iter().find(|item| item.tabbed).unwrap();
             assert_eq!(panel.disabled, !ready);
-            assert_eq!(panel.children.len(), 3);
-            for (tab, (kind, count)) in panel.children.iter().zip([
-                ("priority", 6),
-                ("ioPriority", 3),
-                ("memoryPriority", 5),
-            ]) {
+            #[cfg(target_os = "linux")]
+            let expected = [("priority", 6), ("ioPriority", 5)];
+            #[cfg(not(target_os = "linux"))]
+            let expected = [("priority", 6), ("ioPriority", 3), ("memoryPriority", 5)];
+            assert_eq!(panel.children.len(), expected.len());
+            for (tab, (kind, count)) in panel.children.iter().zip(expected) {
                 assert_eq!(tab.children.len(), count);
                 for choice in &tab.children {
                     let FrontendAction::Dialog(action, args) = &choice.action else {

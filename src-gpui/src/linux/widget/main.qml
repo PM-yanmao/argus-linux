@@ -34,7 +34,40 @@ PlasmoidItem {
     Plasmoid.backgroundHints: PlasmaCore.Types.NoBackground
     Plasmoid.status: readings.length ? PlasmaCore.Types.ActiveStatus : PlasmaCore.Types.HiddenStatus
     preferredRepresentation: fullRepresentation
-    readonly property int panelWidth: fullRepresentationItem?.requiredWidth ?? Math.max(1, columns * 84)
+    // Plasma asks for the panel size before the Grid has received its first layout.
+    FontMetrics {
+        id: labelMetrics
+        font.family: root.info.font || Kirigami.Theme.defaultFont.family
+        font.pixelSize: 11
+    }
+    FontMetrics {
+        id: valueMetrics
+        font.family: labelMetrics.font.family
+        font.pixelSize: root.info.style === "Figures" ? 15 : 12
+        font.weight: Font.DemiBold
+    }
+    readonly property var columnWidths: {
+        const widths = Array(columns).fill(56)
+        for (let i = 0; i < readings.length; ++i) {
+            const item = readings[i]
+            const width = labelMetrics.advanceWidth(item.name) + valueMetrics.advanceWidth(item.value) + 20
+            widths[i % columns] = Math.max(widths[i % columns], Math.ceil(width))
+        }
+        return widths
+    }
+    readonly property int panelWidth: readings.length ? columnWidths.reduce((a,b) => a+b+7, 1) : 1
+    // A newly inserted panel item can miss the first layout pass while the
+    // D-Bus payload is loading. Flush pending layout work after bindings settle.
+    function settlePanel() {
+        if (!panel || !parent) return
+        const layout = parent.parent
+        if (layout?.ensurePolished) layout.ensurePolished()
+        if (root.Window.window?.requestUpdate) root.Window.window.requestUpdate()
+    }
+    onPanelWidthChanged: Qt.callLater(settlePanel)
+    onLinesChanged: Qt.callLater(settlePanel)
+    onParentChanged: Qt.callLater(settlePanel)
+    Component.onCompleted: Qt.callLater(settlePanel)
     implicitWidth: panel ? (vertical ? 36 : panelWidth) : naturalWidth
     implicitHeight: panel ? (vertical ? lines * 36 : 32) : naturalHeight
     Layout.minimumWidth: panel ? (vertical ? 1 : panelWidth) : naturalWidth
@@ -46,7 +79,7 @@ PlasmoidItem {
 
     fullRepresentation: Item {
         id: view
-        readonly property int requiredWidth: root.readings.length ? grid.implicitWidth + 8 : 1
+        readonly property int requiredWidth: root.panelWidth
         Layout.minimumWidth: root.panel ? (root.vertical ? 1 : requiredWidth) : root.naturalWidth
         Layout.preferredWidth: Layout.minimumWidth
         Layout.maximumWidth: root.panel && root.vertical ? Infinity : Layout.minimumWidth
@@ -64,19 +97,24 @@ PlasmoidItem {
             color: Kirigami.Theme.backgroundColor
             opacity: (root.info.background ?? 90) / 100
         }
-        Grid {
+        Item {
             id: grid
             anchors.centerIn: parent
-            columns: root.columns
-            columnSpacing: root.panel ? 7 : 0
+            readonly property int rowHeight: !root.panel ? root.cellHeight
+                : root.vertical ? 36 : Math.max(15, Math.floor(view.height / root.lines))
+            width: !root.panel ? root.naturalWidth - 12 : root.vertical ? view.width : Math.max(0, root.panelWidth - 8)
+            height: root.lines * rowHeight
             Repeater {
-                model: root.readings
+                model: root.readings.length
                 delegate: Rectangle {
-                    required property var modelData
                     required property int index
+                    readonly property var modelData: root.readings[index] ?? ({name: "", value: ""})
+                    readonly property int column: index % root.columns
+                    x: root.columnWidths.slice(0, column).reduce((a,b) => a+b+7, 0)
+                    y: Math.floor(index / root.columns) * grid.rowHeight
                     readonly property color accent: modelData.color || Kirigami.Theme.highlightColor
-                    height: root.panel ? (root.vertical ? 36 : Math.max(15,Math.floor((view.height-2)/root.lines))) : root.cellHeight
-                    width: root.panel ? (root.vertical ? view.width : Math.max(56,name.implicitWidth + value.implicitWidth + 20)) : root.naturalWidth-12
+                    height: grid.rowHeight
+                    width: root.panel ? (root.vertical ? view.width : root.columnWidths[column] ?? 56) : root.naturalWidth-12
                     radius: root.info.style === "Capsules" ? height/2 : 6
                     color: root.panel && root.info.style === "Labels" ? "transparent" : Qt.alpha(Kirigami.Theme.textColor,0.055)
                     clip: true

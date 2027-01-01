@@ -142,9 +142,13 @@ impl Desktop {
                 ).into_any_element()
             }).collect::<Vec<_>>();
             cards.push(self.card(
-                format!("SPD · {} · {}", profile.device, label("performance.memory.timings")),
+                format!("SPD · {} · {}", profile.device, label("performance.memory.spdMinimum")),
                 None,
-                Some(if profile.verified { "CRC ✓" } else { "CRC —" }.to_owned()),
+                Some(if profile.verified {
+                    "CRC ✓".to_owned()
+                } else {
+                    label("performance.memory.spdNoCrc")
+                }),
                 false,
                 self.reading_grid(cells, width),
             ));
@@ -178,6 +182,13 @@ impl Desktop {
             (data.timing_state, "noTiming"),
             (data.temperature_state, "noTemperature"),
         ] {
+            // SPD minima are available independently of live controller timings.
+            #[cfg(target_os = "linux")]
+            if key == "noTiming" && !data.spd.is_empty()
+                && matches!(state, SensorState::Unsupported | SensorState::NoData)
+            {
+                continue;
+            }
             let message = match state {
                 SensorState::Ready => continue,
                 SensorState::Unsupported if key == "noTiming" && hint.is_some() => continue,

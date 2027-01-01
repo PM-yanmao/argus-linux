@@ -575,6 +575,7 @@ mod tests {
     fn lookup(root: Option<&str>) -> impl Fn(&str) -> Option<OsString> {
         let root = root.map(OsString::from);
         move |name| match name {
+            "XDG_CONFIG_HOME" => Some("/tmp/argus-config".into()),
             "APPDATA" => Some(r"C:\Users\a\AppData\Roaming".into()),
             "ARGUS_TEST_DATA_ROOT" => root.clone(),
             _ => None,
@@ -589,20 +590,23 @@ mod tests {
         let real = Paths {
             id: "dev.argus.taskmanager".into(),
         };
+        #[cfg(windows)]
+        let config = PathBuf::from(r"C:\Users\a\AppData\Roaming");
+        #[cfg(not(windows))]
+        let config = PathBuf::from("/tmp/argus-config");
+        let root = "test-profiles";
         assert_eq!(
-            test.directory_in("APPDATA", lookup(Some(r"D:\work\target\test-profiles")))
-                .unwrap(),
-            PathBuf::from(r"D:\work\target\test-profiles\APPDATA\dev.argus.taskmanager.test.shots")
+            test.directory_in("APPDATA", lookup(Some(root))).unwrap(),
+            PathBuf::from(root).join("APPDATA").join(&test.id)
         );
         assert_eq!(
-            real.directory_in("APPDATA", lookup(Some(r"D:\work\target\test-profiles")))
-                .unwrap(),
-            PathBuf::from(r"C:\Users\a\AppData\Roaming\dev.argus.taskmanager")
+            real.directory_in("APPDATA", lookup(Some(root))).unwrap(),
+            config.join(&real.id)
         );
         for root in [None, Some("")] {
             assert_eq!(
                 test.directory_in("APPDATA", lookup(root)).unwrap(),
-                PathBuf::from(r"C:\Users\a\AppData\Roaming\dev.argus.taskmanager.test.shots")
+                config.join(&test.id)
             );
         }
         assert!(test.directory_in("LOCALAPPDATA", lookup(None)).is_err());

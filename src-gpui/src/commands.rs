@@ -741,8 +741,15 @@ mod tests {
     fn a_failed_deletion_is_logged_with_its_cause() {
         argus_core::diagnostics::capture_helper_failures();
         let name = format!("Argus missing entry {}", std::process::id());
+        #[cfg(windows)]
         let result = delete_startup_item(format!("hklmRun|{name}"));
+        // A traversal must be refused before touching a user's autostart files.
+        #[cfg(target_os = "linux")]
+        let result = delete_startup_item(format!("userFolder|../{name}.desktop"));
         let log = argus_core::diagnostics::take_helper_failures();
+        #[cfg(target_os = "linux")]
+        assert!(matches!(result, Err(HostActionError::Action(ActionError::Refused))));
+        #[cfg(windows)]
         // Nothing of that name is there, so nothing is deleted either way:
         // without administrator rights the key does not open.
         if argus_core::privilege::is_elevated() {

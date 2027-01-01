@@ -10,6 +10,15 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+// Windows fixtures and older replies may carry a localized message in place
+// of a tagged error. Keep the same wire compatibility on Linux.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum WireMessage<T> {
+    Text(String),
+    Structured(T),
+}
+
 pub const SERVICE_NAME: &str = "ArgusPrivileged";
 
 pub fn is_own_service(_name: &str) -> bool {
@@ -153,10 +162,18 @@ pub struct ServiceStatus {
     pub state: ServiceState,
     pub authorized: bool,
     pub version: Option<String>,
+    #[serde(deserialize_with = "read_service_issue")]
     pub error: Option<ServiceIssue>,
     pub incompatible: bool,
     pub damage: Option<Damage>,
     pub repair: Option<RepairAction>,
+}
+
+fn read_service_issue<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<ServiceIssue>, D::Error> {
+    Ok(Option::<WireMessage<ServiceIssue>>::deserialize(d)?.map(|v| match v {
+        WireMessage::Text(message) => ServiceIssue::Text { message },
+        WireMessage::Structured(value) => value,
+    }))
 }
 
 impl ServiceStatus {
@@ -404,6 +421,13 @@ pub mod admin {
         }
     }
 
+    fn read_error<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<AdminError>, D::Error> {
+        Ok(Option::<super::WireMessage<AdminError>>::deserialize(d)?.map(|v| match v {
+            super::WireMessage::Text(message) => AdminError::Text { message },
+            super::WireMessage::Structured(value) => value,
+        }))
+    }
+
     #[derive(Debug, Clone, Default, Serialize, Deserialize)]
     #[serde(rename_all = "camelCase", default)]
     pub struct Status {
@@ -412,6 +436,7 @@ pub mod admin {
         pub ready: bool,
         pub elevated: bool,
         pub eligible: bool,
+        #[serde(deserialize_with = "read_error")]
         pub error: Option<AdminError>,
     }
 
@@ -602,6 +627,7 @@ pub mod taskmgr {
         pub debugger: Option<ConflictDebugger>,
         pub use_filter: bool,
         pub subkey_count: u32,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
         pub subkeys: Vec<String>,
     }
 
@@ -635,6 +661,13 @@ pub mod taskmgr {
         },
     }
 
+    fn read_detail<'de, D: serde::Deserializer<'de>>(d: D) -> Result<TaskmgrDetail, D::Error> {
+        Ok(match super::WireMessage::deserialize(d)? {
+            super::WireMessage::Text(message) => TaskmgrDetail::Text { message },
+            super::WireMessage::Structured(value) => value,
+        })
+    }
+
     #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
     #[serde(rename_all = "camelCase", default)]
     pub struct Status {
@@ -642,6 +675,7 @@ pub mod taskmgr {
         pub can_enable: bool,
         pub can_restore: bool,
         pub recovery_path: String,
+        #[serde(deserialize_with = "read_detail")]
         pub detail: TaskmgrDetail,
     }
 

@@ -2,7 +2,7 @@
 
 Name:           argus-taskmanager
 Version:        0.10.1
-Release:        8%{?dist}
+Release:        9%{?dist}
 Summary:        Native system monitor and task manager
 License:        AGPL-3.0-or-later
 URL:            https://github.com/PM-yanmao/argus-linux
@@ -55,6 +55,10 @@ fi
 %{_datadir}/icons/hicolor/256x256/apps/dev.argus.taskmanager.png
 
 %changelog
+* Fri Jan 01 2027 PM-yanmao <48381226+PM-yanmao@users.noreply.github.com> - 0.10.1-9
+- Add desktop and panel monitors, live tray icons and Linux process observation.
+- Correct SPD timing labels and NVMe health reporting.
+
 * Fri Jan 01 2027 PM-yanmao <48381226+PM-yanmao@users.noreply.github.com> - 0.10.1-8
 - Restore the resident window when launching Argus a second time.
 

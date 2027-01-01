@@ -288,11 +288,24 @@ impl Desktop {
                 None => "unsupported",
             };
             // Nothing about the disk is at fault where its driver is not asked.
+            #[cfg(windows)]
             let message = match details.unasked_driver() {
                 Some(driver) if state == "unsupported" => {
                     tr!("performance.disk.vendorDriver", driver = driver)
                 }
                 _ => label(&format!("performance.disk.healthMissing.{state}")),
+            };
+            #[cfg(not(windows))]
+            let message = {
+                let note = if nvme && status.is_none() {
+                    label("performance.disk.noNvmeLog")
+                } else {
+                    label(&format!("performance.disk.healthMissing.{state}"))
+                };
+                match disk.temperature.filter(|v| v.is_finite()) {
+                    Some(t) => format!("{}  {t:.0} °C\n{note}", label("common.resource.temperature")),
+                    None => note,
+                }
             };
             cards.push(self.card(
                 label("performance.disk.health"),

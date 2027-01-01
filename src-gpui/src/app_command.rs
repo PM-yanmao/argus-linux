@@ -2014,15 +2014,23 @@ mod tests {
     #[test]
     fn only_a_cause_is_worded_after_the_name_of_what_failed() {
         use argus_core::actions::ActionError;
-        // A code is shown with the system's words, whatever they are here.
-        let os = HostActionError::Action(ActionError::Os { code: 0x8007_0020 });
-        assert!(os.cause().is_some_and(|text| text.contains("0x80070020")));
-        assert_eq!(
-            HostActionError::Action(ActionError::Shell { code: 0x7C })
-                .cause()
-                .as_deref(),
-            Some("SHFileOperation 0x7C")
-        );
+        #[cfg(target_os = "linux")]
+        for error in [ActionError::Os { code: 13 }, ActionError::Shell { code: 13 }] {
+            let cause = HostActionError::Action(error).cause().unwrap().into_owned();
+            assert_eq!(cause, std::io::Error::from_raw_os_error(13).to_string());
+        }
+        #[cfg(windows)]
+        {
+            // A code is shown with the system's words, whatever they are here.
+            let os = HostActionError::Action(ActionError::Os { code: 0x8007_0020 });
+            assert!(os.cause().is_some_and(|text| text.contains("0x80070020")));
+            assert_eq!(
+                HostActionError::Action(ActionError::Shell { code: 0x7C })
+                    .cause()
+                    .as_deref(),
+                Some("SHFileOperation 0x7C")
+            );
+        }
         assert!(HostActionError::Routing("x".into()).cause().is_some());
         // These have a text of their own for each action, or none.
         for error in [

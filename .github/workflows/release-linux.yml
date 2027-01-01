@@ -258,6 +258,12 @@ jobs:
           Choose amd64/x86_64 for Intel and AMD PCs, or arm64/aarch64 for 64-bit ARM Linux.
           ARM64 packages are built and tested on native CI runners. Physical ARM desktop and GPU testing is pending.
 
+          ### v0.10.1-linux.9
+
+          - 修复 Plasma 6 面板监控尺寸，新增桌面小组件、动态托盘图标、无边框工具窗口和监控预览。 / Fix Plasma panel sizing and add desktop widgets, live tray icons, borderless tools and monitor previews.
+          - GNOME Shell 45–50 支持实验性桌面和顶栏监控。若未显示，请重新登录并在扩展中启用 Argus Monitor。 / Experimental GNOME desktop and top bar support. Sign in again and enable Argus Monitor in Extensions if needed.
+          - 修复进程观察与历史记录迁移，区分 SPD 标称最小时序和实时读数，修正 NVMe 固件与健康提示。 / Restore process observation and history moves, distinguish SPD minimum timings and correct NVMe firmware and health reporting.
+
           ### v0.10.1-linux.8
 
           - 修复关闭到托盘后再次点击应用图标无法恢复窗口。 / Launching Argus again now restores the resident window.

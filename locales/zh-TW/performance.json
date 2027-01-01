@@ -322,6 +322,8 @@
     "ranks": "Rank 數",
     "widths": "資料 / 總位元寬度",
     "voltage": "設定電壓",
+    "spdMinimum": "標稱最小時序",
+    "spdNoCrc": "未提供 CRC",
     "timings": "即時記憶體時序",
     "cycles": "時脈週期",
     "temperatures": "記憶體溫度",
@@ -409,6 +411,7 @@
       "serviceOutdated": "在「設定 → 權限」中更新特殊權限服務，即可檢視更多 SMART 資訊。",
       "smartDisabled": "裝置的 SMART 功能已停用。"
     },
+    "noNvmeLog": "未讀取到 NVMe SMART 健康記錄。",
     "vendorDriver": "此磁碟由廠商的儲存驅動程式（{driver}）管理。部分廠商驅動程式處理健康查詢時會影響系統穩定，因此 Argus 只向 Windows 內建的 NVMe 驅動程式查詢健康資訊與溫度。",
     "device": "裝置資訊",
     "model": "型號",

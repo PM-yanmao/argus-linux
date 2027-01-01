@@ -169,6 +169,28 @@ pub fn path(value: &Path) -> String {
 pub fn without_account<'a>(value: &'a Path, own: Option<&Path>) -> Cow<'a, Path> {
     use std::path::{Component, PathBuf};
     const SHARED: [&str; 4] = ["Public", "Default", "Default User", "All Users"];
+    // Imported reports can contain drive or UNC paths even on Unix, where
+    // Path::components treats backslashes as part of the filename.
+    #[cfg(unix)]
+    if let Some(text) = value.to_str() {
+        let sep = ['\\', '/'];
+        let relative = if let Some(unc) = text.strip_prefix(r"\\").or_else(|| text.strip_prefix("//")) {
+            unc.split_once(sep).and_then(|(_, share)| share.split_once(sep)).map(|(_, tail)| tail)
+        } else {
+            text.get(..3)
+                .filter(|s| s.as_bytes()[0].is_ascii_alphabetic() && s.as_bytes()[1] == b':' && s.ends_with(sep))
+                .map(|_| &text[3..])
+        };
+        if let Some((users, rest)) = relative.and_then(|s| s.split_once(sep))
+            && users.eq_ignore_ascii_case("Users")
+        {
+            let name = rest.split(sep).next().unwrap_or_default();
+            if !name.is_empty() && !SHARED.iter().any(|s| name.eq_ignore_ascii_case(s)) {
+                let prefix = &text[..text.len() - rest.len()];
+                return Cow::Owned(PathBuf::from(format!("{prefix}<user>{}", &rest[name.len()..])));
+            }
+        }
+    }
     let parts: Vec<Component> = value.components().collect();
     let under_users = match parts.as_slice() {
         [
