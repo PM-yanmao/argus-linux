@@ -29,6 +29,9 @@ use serde::{Deserialize, Serialize};
 use store::saved;
 pub use store::{HistoryLeftBehind, SettingsStore, SettingsView, Unsaved};
 
+#[cfg(target_os = "linux")]
+pub const DEFAULT_HOTKEY: &str = "Ctrl+Alt+KeyM";
+#[cfg(not(target_os = "linux"))]
 pub const DEFAULT_HOTKEY: &str = "Ctrl+Alt+Escape";
 /// The cadences on offer while minimized or in the tray, ms (Settings and the
 /// onboarding offer the same list).
@@ -1753,7 +1756,7 @@ mod tests {
             serde_json::to_vec_pretty(&serde_json::json!({
                 "language": "system", "theme": "dark", "onboarding": 1,
                 "seenVersion": "0.9.0", "closeToTray": true, "minimizedInterval": 5000,
-                "trayInterval": 30000, "hotkey": "Ctrl+Alt+Escape", "hotkeyEnabled": true,
+                "trayInterval": 30000, "hotkey": DEFAULT_HOTKEY, "hotkeyEnabled": true,
                 "rules": [], "history": true, "kernelSensors": false, "updateCheck": true,
                 "updateChannel": "stable", "updateRoute": "auto",
                 "updateProxy": crate::config::PROXY_PRESETS[0], "whatsNew": true,

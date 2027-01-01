@@ -639,8 +639,9 @@ mod tests {
         let canonical = |text: &str| parse(text).map(|a| a.canonical());
         assert_eq!(
             canonical(crate::settings::DEFAULT_HOTKEY).as_deref(),
-            Ok("Ctrl+Alt+Escape")
+            Ok(crate::settings::DEFAULT_HOTKEY)
         );
+        assert_eq!(canonical("Ctrl+Alt+Escape").as_deref(), Ok("Ctrl+Alt+Escape"));
         assert_eq!(
             canonical("super+shift+alt+ctrl+k").as_deref(),
             Ok("Ctrl+Alt+Shift+Super+KeyK")
