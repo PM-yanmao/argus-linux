@@ -1,11 +1,13 @@
-//! The login user owns the session bus. The elevated UI publishes only display
-//! values on an inherited socketpair. No public listener or command interpreter.
+//! The login user owns the session bus. The elevated UI publishes display
+//! values and explicit standard-user launch requests on an inherited socketpair.
 use super::{tray, widgets};
+use crate::tasks::{ErrorKind, TaskError};
 use crate::{
     native_runtime::Host,
     settings::{Language, Settings, Thresholds, TrayIcon, TrayMetric},
 };
 use serde::{Deserialize, Serialize};
+use std::sync::{OnceLock, mpsc};
 use std::{
     fs::File,
     io::{self, Read, Write},
@@ -132,6 +134,67 @@ pub(crate) fn bootstrap() -> io::Result<bool> {
     Ok(false)
 }
 
+// Only the elevated UI can enqueue a launch. There is no launch method on
+// the session bus, the single-instance listener or the tray interface.
+type Outcome = Result<(), TaskError>;
+static LAUNCH: OnceLock<mpsc::SyncSender<(String, mpsc::Sender<Outcome>)>> = OnceLock::new();
+
+fn task_error(kind: ErrorKind, code: u32) -> TaskError {
+    let mut err = TaskError::default();
+    err.kind = kind;
+    err.code = code;
+    err
+}
+
+pub(crate) fn launch_standard(command: String) -> Outcome {
+    let unavailable = || task_error(ErrorKind::StandardUnavailable, 1);
+    let queue = LAUNCH
+        .get()
+        .filter(|_| connected())
+        .ok_or_else(unavailable)?;
+    let (tx, rx) = mpsc::channel();
+    queue.try_send((command, tx)).map_err(|e| match e {
+        mpsc::TrySendError::Full(_) => task_error(ErrorKind::Busy, 16),
+        mpsc::TrySendError::Disconnected(_) => unavailable(),
+    })?;
+    // The publisher owns the sender and drops it on any transport failure.
+    // Never retry an ambiguous launch, especially not with the root identity.
+    rx.recv().unwrap_or_else(|_| Err(unavailable()))
+}
+
+fn start_as_login_user(command: String) -> [u8; 5] {
+    // launch(false) checks the effective UID again and parses literal argv.
+    let Err(err) = crate::tasks::launch(0, command, false) else {
+        return [0; 5];
+    };
+    let kind = match err.kind {
+        ErrorKind::Invalid => 1,
+        ErrorKind::NotFound => 2,
+        ErrorKind::AccessDenied => 3,
+        ErrorKind::StandardUnavailable => 4,
+        _ => 5,
+    };
+    let mut response = [kind; 5];
+    response[1..].copy_from_slice(&err.code.to_le_bytes());
+    response
+}
+
+fn launch_result(response: [u8; 5]) -> io::Result<Outcome> {
+    let kind = match response[0] {
+        0 if response == [0; 5] => return Ok(Ok(())),
+        1 => ErrorKind::Invalid,
+        2 => ErrorKind::NotFound,
+        3 => ErrorKind::AccessDenied,
+        4 => ErrorKind::StandardUnavailable,
+        5 => ErrorKind::Os,
+        _ => return Err(io::ErrorKind::InvalidData.into()),
+    };
+    Ok(Err(task_error(
+        kind,
+        u32::from_le_bytes(response[1..].try_into().unwrap()),
+    )))
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Frame {
@@ -145,6 +208,7 @@ struct Frame {
     language: Language,
     sample: Option<tray::reading::Sample>,
     notice: Option<(String, String)>,
+    standard_task: Option<String>,
 }
 
 fn send(out: &mut impl Write, data: &[u8]) -> io::Result<()> {
@@ -182,12 +246,17 @@ pub(super) fn publish(host: &Host) {
     let Some(mut sock) = LINK.lock().unwrap().take() else {
         return;
     };
+    let (tx, rx) = mpsc::sync_channel(1);
+    if LAUNCH.set(tx).is_err() {
+        return;
+    }
     let host = host.clone();
     let _ = std::thread::Builder::new()
         .name("desktop-publish".into())
         .spawn(move || {
             let mut recent = Default::default();
             let mut history = Default::default();
+            let mut pending: Option<(String, mpsc::Sender<Outcome>)> = None;
             while host.exit_code().is_none() {
                 let cfg = host.settings().get();
                 let panel = widgets_available() && cfg.taskbar_monitor.enabled;
@@ -208,7 +277,9 @@ pub(super) fn publish(host: &Host) {
                 } else {
                     None
                 };
+                let (standard_task, ack) = pending.take().unzip();
                 let frame = Frame {
+                    standard_task,
                     panel,
                     desktop,
                     payload,
@@ -227,6 +298,16 @@ pub(super) fn publish(host: &Host) {
                 if send(&mut sock, &bytes).is_err() || sock.read_exact(&mut reply).is_err() {
                     break;
                 }
+                if let Some(ack) = ack {
+                    let mut response = [0; 5];
+                    if sock.read_exact(&mut response).is_err() {
+                        break;
+                    }
+                    let Ok(result) = launch_result(response) else {
+                        break;
+                    };
+                    let _ = ack.send(result);
+                }
                 match receipt(reply) {
                     Ok(0) => {}
                     Ok(1) => super::show_main(&host),
@@ -236,13 +317,15 @@ pub(super) fn publish(host: &Host) {
                     }
                     _ => break,
                 }
-                std::thread::sleep(Duration::from_millis(
-                    if panel || desktop || cfg.tray_visible {
-                        600
-                    } else {
-                        1500
-                    },
-                ));
+                pending = rx
+                    .recv_timeout(Duration::from_millis(
+                        if panel || desktop || cfg.tray_visible {
+                            600
+                        } else {
+                            1500
+                        },
+                    ))
+                    .ok();
             }
             CONNECTED.store(false, Ordering::Release);
             WIDGETS.store(false, Ordering::Release);
@@ -325,6 +408,9 @@ fn serve(mut link: UnixStream) -> io::Result<()> {
             u8::from(vertical),
             size as u8,
         ])?;
+        if let Some(command) = frame.standard_task.take() {
+            link.write_all(&start_as_login_user(command))?;
+        }
         frame = match receive(&mut link) {
             Ok(next) => next,
             Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => break,
@@ -370,6 +456,29 @@ pub(super) fn notify(title: &str, body: &str) {
 mod tests {
     use super::*;
     #[test]
+    fn login_launch_has_no_elevated_fallback() {
+        assert_eq!(
+            launch_standard("/bin/true".into()).unwrap_err().kind,
+            ErrorKind::StandardUnavailable
+        );
+        assert!(launch_result([7; 5]).is_err());
+        assert!(launch_result([0, 1, 0, 0, 0]).is_err());
+        let run = |command: &str| launch_result(start_as_login_user(command.into())).unwrap();
+        if argus_core::privilege::is_elevated() {
+            assert_eq!(
+                run("/bin/true").unwrap_err().kind,
+                ErrorKind::StandardUnavailable
+            );
+        } else {
+            run("/bin/true").unwrap();
+            assert_eq!(
+                run("/no/such/argus-binary").unwrap_err().kind,
+                ErrorKind::NotFound
+            );
+            assert_eq!(run("unterminated '").unwrap_err().kind, ErrorKind::Invalid);
+        }
+    }
+    #[test]
     fn rejects_unknown_actions_sizes_and_flags() {
         for bad in [
             [3, 0, 0, 44],
@@ -404,6 +513,7 @@ mod tests {
             language: Default::default(),
             sample: Some(Default::default()),
             notice: None,
+            standard_task: None,
         };
         let mut buf = vec![];
         let mut data = serde_json::to_value(frame).unwrap();

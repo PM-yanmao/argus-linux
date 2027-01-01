@@ -35,6 +35,13 @@ pub fn run_task(
                 h as usize
             }
         });
+    #[cfg(target_os = "linux")]
+    if options.effective_identity() == crate::tasks::TaskIdentity::Standard
+        && argus_core::privilege::is_elevated()
+    {
+        // Pass only the explicit command. No account fields or privileged options.
+        return crate::shell::bridge::launch_standard(options.command);
+    }
     crate::tasks::launch_with(owner, options)
 }
 
