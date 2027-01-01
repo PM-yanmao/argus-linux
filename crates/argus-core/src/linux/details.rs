@@ -75,11 +75,23 @@ fn nice_to_priority_class(nice: i64) -> PriorityClass {
     }
 }
 
-fn read_nice(stat_text: &str) -> Option<i64> {
+fn policy_and_nice_to_priority_class(policy: Option<u64>, nice: i64) -> PriorityClass {
+    match policy {
+        Some(1 | 2 | 6) => PriorityClass::Realtime, // SCHED_FIFO, SCHED_RR, SCHED_DEADLINE
+        Some(5) => PriorityClass::Idle,             // SCHED_IDLE
+        _ => nice_to_priority_class(nice),
+    }
+}
+
+fn read_policy_and_nice(stat_text: &str) -> Option<(Option<u64>, i64)> {
     let close = stat_text.rfind(')')?;
     let after = stat_text.get(close + 2..)?;
-    // Field 19 in /proc/<pid>/stat is nice (0-indexed after comm+space: index 16).
-    after.split_whitespace().nth(16)?.parse::<i64>().ok()
+    let mut fields = after.split_whitespace();
+    // Field 19 in /proc/<pid>/stat is nice (index 16 after comm+space).
+    let nice = fields.clone().nth(16)?.parse::<i64>().ok()?;
+    // Field 41 in /proc/<pid>/stat is scheduling policy (index 38 after comm+space).
+    let policy = fields.nth(38).and_then(|s| s.parse::<u64>().ok());
+    Some((policy, nice))
 }
 
 fn read_elf_arch(path: &Path) -> Option<Architecture> {
@@ -154,8 +166,8 @@ pub fn query_instance(pid: u32, create_time: ProcessBirthMs, path: Option<&str>)
 
     let priority_class = stat_text
         .as_deref()
-        .and_then(read_nice)
-        .map(nice_to_priority_class);
+        .and_then(read_policy_and_nice)
+        .map(|(policy, nice)| policy_and_nice_to_priority_class(policy, nice));
 
     let exe_path = fs::read_link(format!("{dir}/exe"))
         .ok()
@@ -201,5 +213,33 @@ alice:x:1000:1000:Alice:/home/alice:/bin/bash
         assert_eq!(lookup_username_in(passwd, 0).as_deref(), Some("root"));
         assert_eq!(lookup_username_in(passwd, 1000).as_deref(), Some("alice"));
         assert_eq!(lookup_username_in(passwd, 9999), None);
+    }
+
+    #[test]
+    fn scheduling_policy_overrides_nice_for_priority_class() {
+        assert_eq!(
+            policy_and_nice_to_priority_class(Some(1), 0),
+            PriorityClass::Realtime
+        );
+        assert_eq!(
+            policy_and_nice_to_priority_class(Some(2), 0),
+            PriorityClass::Realtime
+        );
+        assert_eq!(
+            policy_and_nice_to_priority_class(Some(6), 0),
+            PriorityClass::Realtime
+        );
+        assert_eq!(
+            policy_and_nice_to_priority_class(Some(5), 0),
+            PriorityClass::Idle
+        );
+        assert_eq!(
+            policy_and_nice_to_priority_class(Some(0), -10),
+            PriorityClass::High
+        );
+        assert_eq!(
+            policy_and_nice_to_priority_class(None, 0),
+            PriorityClass::Normal
+        );
     }
 }

@@ -126,33 +126,48 @@ fn query_files(pid: u32) -> Result<(Vec<Entry>, bool), ActionError> {
     Ok((entries, incomplete))
 }
 
+fn parse_maps_line(line: &str) -> Option<(u64, u64, &str, &str)> {
+    let (range, rest) = line.split_once(' ')?;
+    let (start_s, end_s) = range.split_once('-')?;
+    let start = u64::from_str_radix(start_s, 16).ok()?;
+    let end = u64::from_str_radix(end_s, 16).ok()?;
+    let rest = rest.trim_start();
+    let (perms, rest) = rest.split_once(' ')?;
+    let rest = rest.trim_start();
+    let (_offset, rest) = rest.split_once(' ')?;
+    let rest = rest.trim_start();
+    let (_dev, rest) = rest.split_once(' ')?;
+    let rest = rest.trim_start();
+    let (_inode, rest) = rest.split_once(' ')?;
+    let path_part = rest.trim_start();
+    if !path_part.starts_with('/') {
+        return None;
+    }
+    Some((start, end, perms, path_part))
+}
+
+fn is_module_mapping(perms: &str, path: &str, exe_path: Option<&str>) -> bool {
+    perms.contains('x')
+        || path.ends_with(".so")
+        || path.contains(".so.")
+        || exe_path.is_some_and(|exe| exe == path)
+}
+
 fn query_modules(pid: u32) -> Result<(Vec<Entry>, bool), ActionError> {
     let text = fs::read_to_string(format!("/proc/{pid}/maps")).map_err(map_io_err)?;
+    let exe_path = fs::read_link(format!("/proc/{pid}/exe"))
+        .ok()
+        .map(|p| p.to_string_lossy().into_owned());
     let mut agg: BTreeMap<String, (u64, u64)> = BTreeMap::new();
     for line in text.lines() {
-        let mut fields = line.split_whitespace();
-        let Some(range) = fields.next() else {
+        let Some((start, end, perms, path_part)) = parse_maps_line(line) else {
             continue;
         };
-        let Some((start_s, end_s)) = range.split_once('-') else {
-            continue;
-        };
-        let (Ok(start), Ok(end)) = (
-            u64::from_str_radix(start_s, 16),
-            u64::from_str_radix(end_s, 16),
-        ) else {
-            continue;
-        };
-        let _perms = fields.next();
-        let _offset = fields.next();
-        let _dev = fields.next();
-        let _inode = fields.next();
-        let path_part = fields.collect::<Vec<_>>().join(" ");
-        if !path_part.starts_with('/') {
+        if !is_module_mapping(perms, path_part, exe_path.as_deref()) {
             continue;
         }
         let span = end.saturating_sub(start);
-        let entry = agg.entry(path_part).or_insert((start, 0));
+        let entry = agg.entry(path_part.to_owned()).or_insert((start, 0));
         if start < entry.0 {
             entry.0 = start;
         }
@@ -317,5 +332,23 @@ mod tests {
                 assert!(!report.entries.is_empty(), "kind={kind:?} was empty");
             }
         }
+    }
+
+    #[test]
+    fn parses_maps_preserving_spaces_and_filters_modules() {
+        let line = "7f000000-7f001000 r-xp 00000000 08:01 12345   /opt/My  App/libfoo.so.1";
+        let (start, end, perms, path) = parse_maps_line(line).unwrap();
+        assert_eq!(start, 0x7f00_0000);
+        assert_eq!(end, 0x7f00_1000);
+        assert_eq!(perms, "r-xp");
+        assert_eq!(path, "/opt/My  App/libfoo.so.1");
+        assert!(is_module_mapping(perms, path, None));
+        assert!(!is_module_mapping(
+            "r--p",
+            "/usr/share/fonts/DejaVuSans.ttf",
+            None
+        ));
+        assert!(is_module_mapping("r--p", "/usr/lib/libc.so.6", None));
+        assert!(is_module_mapping("r--p", "/usr/bin/app", Some("/usr/bin/app")));
     }
 }

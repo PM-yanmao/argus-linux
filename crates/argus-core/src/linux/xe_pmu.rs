@@ -107,7 +107,7 @@ impl Session {
                 if !tile.join(format!("gt{gt}/engines/{name}")).is_dir() {
                     continue;
                 }
-                for instance in 0..16u64 {
+                for instance in 0..8u64 {
                     let bits = gt << 60 | class << 20 | instance << 12;
                     let a = match open_event(kind, cpu, bits | active) {
                         Ok(f) => f,
@@ -117,7 +117,7 @@ impl Session {
                                 Some(libc::EINVAL | libc::ENOENT | libc::ENODEV)
                             ) =>
                         {
-                            break;
+                            continue;
                         }
                         Err(e) => return Err(e),
                     };

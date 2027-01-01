@@ -732,6 +732,8 @@ fn read_cpu_info() -> CpuDiscovery {
     )) {
         info.base_mhz = ((khz + 500) / 1000) as u32;
         info.base_source = Some("windows");
+    } else if let Some(brand_mhz) = parse_brand_base_mhz(&info.name) {
+        info.base_mhz = brand_mhz;
     } else if let Some(khz) = read_u64(Path::new(
         "/sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq",
     )) && info.base_mhz == 0
@@ -886,6 +888,28 @@ fn read_cpu_info() -> CpuDiscovery {
         info: Arc::new(info),
         hw_core_map,
         hw_core_fallback,
+    }
+}
+
+fn parse_brand_base_mhz(name: &str) -> Option<u32> {
+    let (_, after_at) = name.rsplit_once('@')?;
+    let mut parts = after_at.trim().split_whitespace();
+    let token = parts.next()?;
+    let lower = token.to_ascii_lowercase();
+    if let Some(ghz) = lower.strip_suffix("ghz") {
+        let v = ghz.parse::<f64>().ok()?;
+        (v.is_finite() && v > 0.0 && v < 20.0).then(|| (v * 1000.0).round() as u32)
+    } else if let Some(mhz) = lower.strip_suffix("mhz") {
+        let v = mhz.parse::<f64>().ok()?;
+        (v.is_finite() && v > 100.0 && v < 20_000.0).then(|| v.round() as u32)
+    } else {
+        let v = token.parse::<f64>().ok()?;
+        let unit = parts.next()?.to_ascii_lowercase();
+        match unit.as_str() {
+            "ghz" if v.is_finite() && v > 0.0 && v < 20.0 => Some((v * 1000.0).round() as u32),
+            "mhz" if v.is_finite() && v > 100.0 && v < 20_000.0 => Some(v.round() as u32),
+            _ => None,
+        }
     }
 }
 
@@ -1167,12 +1191,12 @@ fn sample_rapl(domain: &mut RaplDomain, dt_secs: Option<f64>) -> Option<f32> {
     let cur = read_u64(&domain.path)?;
     let prev = domain.prev_uj.replace(cur)?;
     let dt = dt_secs?;
-    if dt <= 0.05 {
+    if dt <= 0.05 || dt > 60.0 {
         return None;
     }
     let delta_uj = if cur >= prev {
         cur - prev
-    } else if domain.max_uj > prev {
+    } else if domain.max_uj >= prev {
         domain.max_uj - prev + cur
     } else {
         return None;
@@ -1454,9 +1478,19 @@ fn discover_drm_gpus(mem_total: u64) -> Vec<DrmGpu> {
         };
         let driver_version = (!row.driver_version.is_empty())
             .then(|| format!("NVIDIA {}", row.driver_version));
+        let dev_path = if !row.bus_id.is_empty() {
+            let candidate = PathBuf::from("/sys/bus/pci/devices").join(&row.bus_id);
+            if candidate.exists() {
+                candidate
+            } else {
+                PathBuf::new()
+            }
+        } else {
+            PathBuf::new()
+        };
         gpus.push(DrmGpu {
             luid,
-            dev_path: PathBuf::new(),
+            dev_path,
             pci_slot: (!row.bus_id.is_empty()).then(|| row.bus_id.clone()),
             driver: "nvidia".to_owned(),
             vendor_hex: "0x10de".to_owned(),
@@ -1589,6 +1623,14 @@ fn parse_nvidia_smi_csv(text: &str) -> Vec<NvidiaSmiRow> {
             t.parse::<f32>().ok().filter(|v| v.is_finite())
         }
     };
+    let parse_f64 = |s: &str| {
+        let t = s.trim();
+        if t.is_empty() || t == "[N/A]" || t == "N/A" || t.contains("Not Supported") {
+            None
+        } else {
+            t.parse::<f64>().ok().filter(|v| v.is_finite() && *v >= 0.0)
+        }
+    };
     let parse_u = |s: &str| {
         let t = s.trim();
         if t.is_empty() || t == "[N/A]" || t == "N/A" || t.contains("Not Supported") {
@@ -1612,11 +1654,11 @@ fn parse_nvidia_smi_csv(text: &str) -> Vec<NvidiaSmiRow> {
                 mem_util: parse_f(cols[4]).map(|v| v.clamp(0.0, 100.0)),
                 enc_util: parse_f(cols[5]).unwrap_or(0.0).clamp(0.0, 100.0),
                 dec_util: parse_f(cols[6]).unwrap_or(0.0).clamp(0.0, 100.0),
-                mem_used: parse_f(cols[7])
-                    .map(|mb| (mb * 1024.0 * 1024.0) as u64)
+                mem_used: parse_f64(cols[7])
+                    .map(|mb| (mb * 1024.0 * 1024.0).round() as u64)
                     .unwrap_or(0),
-                mem_total: parse_f(cols[8])
-                    .map(|mb| (mb * 1024.0 * 1024.0) as u64)
+                mem_total: parse_f64(cols[8])
+                    .map(|mb| (mb * 1024.0 * 1024.0).round() as u64)
                     .unwrap_or(0),
                 temp: parse_f(cols[9]),
                 fan_pct: parse_f(cols[10]),
@@ -2022,6 +2064,51 @@ fn partition_to_disk(dev_name: &str, whole_disks: &HashSet<String>) -> Option<St
     None
 }
 
+fn unescape_mount_path(raw: &str) -> String {
+    raw.replace("\\040", " ")
+        .replace("\\011", "\t")
+        .replace("\\012", "\n")
+        .replace("\\134", "\\")
+}
+
+fn collect_underlying_disks(
+    dev_name: &str,
+    disk_set: &HashSet<String>,
+    depth: u8,
+    out: &mut Vec<String>,
+) {
+    if depth == 0 {
+        return;
+    }
+    if dev_name.starts_with("dm-") || dev_name.starts_with("md") {
+        if let Ok(slaves) = fs::read_dir(format!("/sys/block/{dev_name}/slaves")) {
+            for slave in slaves.flatten() {
+                let sname = slave.file_name().to_string_lossy().into_owned();
+                collect_underlying_disks(&sname, disk_set, depth - 1, out);
+            }
+        }
+    } else if let Some(disk) = partition_to_disk(dev_name, disk_set) {
+        out.push(disk);
+    }
+}
+
+fn detect_disk_bus(name: &str) -> &'static str {
+    if name.starts_with("nvme") {
+        "nvme"
+    } else if name.starts_with("mmcblk") {
+        "sd"
+    } else if name.starts_with("vd") || name.starts_with("xvd") {
+        "virtual"
+    } else if fs::canonicalize(Path::new("/sys/block").join(name))
+        .ok()
+        .is_some_and(|p| p.to_string_lossy().contains("/usb"))
+    {
+        "usb"
+    } else {
+        "sata"
+    }
+}
+
 fn read_disk_mounts(whole_disks: &[String]) -> HashMap<String, Vec<String>> {
     let mut map: HashMap<String, BTreeSet<String>> = HashMap::new();
     let disk_set: HashSet<String> = whole_disks.iter().cloned().collect();
@@ -2037,23 +2124,16 @@ fn read_disk_mounts(whole_disks: &[String]) -> HashMap<String, Vec<String>> {
         if !src.starts_with("/dev/") {
             continue;
         }
-        let mount = mount_raw.replace("\\040", " ");
+        let mount = unescape_mount_path(mount_raw);
         let resolved = fs::canonicalize(src)
             .ok()
             .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
             .unwrap_or_else(|| src.trim_start_matches("/dev/").to_owned());
 
-        if resolved.starts_with("dm-") {
-            if let Ok(slaves) = fs::read_dir(format!("/sys/block/{resolved}/slaves")) {
-                for slave in slaves.flatten() {
-                    let sname = slave.file_name().to_string_lossy().into_owned();
-                    if let Some(disk) = partition_to_disk(&sname, &disk_set) {
-                        map.entry(disk).or_default().insert(mount.clone());
-                    }
-                }
-            }
-        } else if let Some(disk) = partition_to_disk(&resolved, &disk_set) {
-            map.entry(disk).or_default().insert(mount);
+        let mut disks = Vec::new();
+        collect_underlying_disks(&resolved, &disk_set, 4, &mut disks);
+        for disk in disks {
+            map.entry(disk).or_default().insert(mount.clone());
         }
     }
     map.into_iter()
@@ -2206,13 +2286,7 @@ fn sample_disks(
                 let rotational = read_u64(&sys.join("queue/rotational"));
                 let ssd = rotational.map(|r| r == 0);
                 let removable = read_u64(&sys.join("removable")).is_some_and(|r| r != 0);
-                let bus = if name.starts_with("nvme") {
-                    "nvme"
-                } else if name.starts_with("mmcblk") {
-                    "sd"
-                } else {
-                    "sata"
-                };
+                let bus = detect_disk_bus(&name);
                 let info = Arc::new(DiskInfo {
                     index: disk_idx as u32,
                     model,
@@ -2309,13 +2383,7 @@ pub fn disk_details(index: u32) -> DiskDetails {
         .as_ref()
         .and_then(|c| read_trimmed(&c.join("firmware_rev")))
         .or_else(|| read_trimmed(&sys.join("device/rev")));
-    let bus = if name.starts_with("nvme") {
-        "nvme"
-    } else if name.starts_with("mmcblk") {
-        "sd"
-    } else {
-        "sata"
-    };
+    let bus = detect_disk_bus(name);
     let removable = read_u64(&sys.join("removable")).is_some_and(|r| r != 0);
     let solid_state = read_u64(&sys.join("queue/rotational")).map(|r| r == 0);
     let capacity_bytes = read_u64(&sys.join("size")).map(|s| s.saturating_mul(512));
@@ -2567,6 +2635,11 @@ fn sample_nics(
             continue;
         };
         let sys = Path::new("/sys/class/net").join(name);
+        if read_trimmed(&sys.join("operstate"))
+            .is_some_and(|s| s.eq_ignore_ascii_case("down"))
+        {
+            continue;
+        }
         let is_wifi = sys.join("wireless").exists() || sys.join("phy80211").exists();
         let has_device = sys.join("device").exists();
         let kind = if is_wifi {
@@ -2882,7 +2955,7 @@ pub(crate) fn sample_batteries_in(root: &Path) -> Vec<BatteryStats> {
             } else if status.eq_ignore_ascii_case("Discharging") {
                 external_online.unwrap_or(false)
             } else {
-                external_online.unwrap_or(true)
+                external_online.unwrap_or(false)
             };
         let state = if status.eq_ignore_ascii_case("Charging") {
             "charging"
@@ -2894,19 +2967,30 @@ pub(crate) fn sample_batteries_in(root: &Path) -> Vec<BatteryStats> {
             "idle"
         };
 
-        let rate_mw = read_i64(&dir.join("power_now"))
-            .and_then(|uw| i32::try_from(uw.unsigned_abs() / 1000).ok())
+        let raw_rate_mw = read_i64(&dir.join("power_now"))
+            .and_then(|uw| {
+                let mag = i32::try_from(uw.unsigned_abs() / 1000).ok()?;
+                Some((mag, uw < 0))
+            })
             .or_else(|| {
                 read_i64(&dir.join("current_now"))
                     .zip(live_voltage_uv)
                     .and_then(|(ua, uv)| {
-                        i32::try_from(
+                        let mag = i32::try_from(
                             (u128::from(ua.unsigned_abs()) * u128::from(uv)) / 1_000_000_000,
                         )
-                        .ok()
+                        .ok()?;
+                        Some((mag, ua < 0))
                     })
             });
-        let signed_rate = rate_mw.map(|mw| if state == "discharging" { -mw } else { mw });
+        let rate_mw = raw_rate_mw.map(|(mag, _)| mag);
+        let signed_rate = raw_rate_mw.map(|(mag, neg)| {
+            if state == "discharging" || (state == "idle" && neg) {
+                -mag
+            } else {
+                mag
+            }
+        });
 
         let remaining = if state == "discharging" {
             read_u64(&dir.join("time_to_empty_now"))
@@ -4012,5 +4096,22 @@ E:MEMORY_DEVICE_1_LOCATOR=DIMM 1
         assert_eq!(bats[1].state, "full");
         assert_eq!(bats[1].info.cycle_count, None);
         assert_eq!(bats[1].info.chemistry, "");
+    }
+
+    #[test]
+    fn parses_brand_base_mhz_and_unescapes_mounts() {
+        assert_eq!(
+            parse_brand_base_mhz("Intel(R) Core(TM) i7-12700K @ 3.60GHz"),
+            Some(3600)
+        );
+        assert_eq!(
+            parse_brand_base_mhz("Some CPU @ 2400 MHz"),
+            Some(2400)
+        );
+        assert_eq!(parse_brand_base_mhz("AMD Ryzen 7 7840HS"), None);
+        assert_eq!(
+            unescape_mount_path("/mnt/my\\040drive\\011tab\\134dir\\012x"),
+            "/mnt/my drive\ttab\\dir\nx"
+        );
     }
 }
