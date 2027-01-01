@@ -10,8 +10,19 @@ type NvmlReturn = i32;
 
 const NVML_SUCCESS: NvmlReturn = 0;
 const NVML_TEMPERATURE_GPU: u32 = 0;
+const NVML_TEMPERATURE_THRESHOLD_SLOWDOWN: u32 = 1;
+const NVML_TEMPERATURE_THRESHOLD_GPU_MAX: u32 = 3;
+const NVML_PCIE_UTIL_TX_BYTES: u32 = 0;
+const NVML_PCIE_UTIL_RX_BYTES: u32 = 1;
 const NVML_CLOCK_GRAPHICS: u32 = 0;
 const NVML_CLOCK_MEM: u32 = 2;
+
+#[repr(C)]
+struct NvmlFanSpeedInfo {
+    version: u32,
+    fan: u32,
+    speed: u32,
+}
 
 #[repr(C)]
 #[derive(Default)]
@@ -52,6 +63,9 @@ type FnDeviceGetCodecUtil = unsafe extern "C" fn(NvmlDevice, *mut u32, *mut u32)
 type FnDeviceGetMemoryInfo = unsafe extern "C" fn(NvmlDevice, *mut NvmlMemory) -> NvmlReturn;
 type FnDeviceGetTemp = unsafe extern "C" fn(NvmlDevice, u32, *mut u32) -> NvmlReturn;
 type FnDeviceGetU32 = unsafe extern "C" fn(NvmlDevice, *mut u32) -> NvmlReturn;
+type FnDeviceGetFanRpm =
+    unsafe extern "C" fn(NvmlDevice, *mut NvmlFanSpeedInfo) -> NvmlReturn;
+type FnDeviceGetPcieThroughput = unsafe extern "C" fn(NvmlDevice, u32, *mut u32) -> NvmlReturn;
 type FnDeviceGetClock = unsafe extern "C" fn(NvmlDevice, u32, *mut u32) -> NvmlReturn;
 
 struct LinuxNvml {
@@ -66,13 +80,17 @@ struct LinuxNvml {
     get_dec_util: Option<FnDeviceGetCodecUtil>,
     get_mem_info: Option<FnDeviceGetMemoryInfo>,
     get_temp: Option<FnDeviceGetTemp>,
+    get_temp_threshold: Option<FnDeviceGetTemp>,
     get_fan: Option<FnDeviceGetU32>,
+    get_fan_rpm: Option<FnDeviceGetFanRpm>,
     get_power: Option<FnDeviceGetU32>,
     get_power_limit: Option<FnDeviceGetU32>,
     get_clock: Option<FnDeviceGetClock>,
     get_max_clock: Option<FnDeviceGetClock>,
     get_pcie_gen: Option<FnDeviceGetU32>,
     get_pcie_width: Option<FnDeviceGetU32>,
+    get_pcie_throughput: Option<FnDeviceGetPcieThroughput>,
+    get_pcie_replay: Option<FnDeviceGetU32>,
 }
 
 // NVML is thread-safe and the dlopen handle stays valid for the lifetime of the process.
@@ -92,7 +110,9 @@ pub(crate) struct NvmlGpuRow {
     pub mem_used: u64,
     pub mem_total: u64,
     pub temp: Option<f32>,
+    pub temp_max: Option<f32>,
     pub fan_pct: Option<f32>,
+    pub fan_rpm: Option<u32>,
     pub power_w: Option<f32>,
     pub power_limit_w: Option<f32>,
     pub clock_mhz: Option<f32>,
@@ -100,6 +120,9 @@ pub(crate) struct NvmlGpuRow {
     pub mem_clock_mhz: Option<f32>,
     pub pcie_gen: Option<u32>,
     pub pcie_width: Option<u32>,
+    pub pcie_tx_kbps: Option<u32>,
+    pub pcie_rx_kbps: Option<u32>,
+    pub pcie_replays: Option<u32>,
 }
 
 unsafe fn sym<F: Copy>(handle: *mut c_void, name: &CStr) -> Option<F> {
@@ -205,13 +228,17 @@ fn load_nvml() -> Option<LinuxNvml> {
         get_dec_util: unsafe { sym(handle, c"nvmlDeviceGetDecoderUtilization") },
         get_mem_info: unsafe { sym(handle, c"nvmlDeviceGetMemoryInfo") },
         get_temp: unsafe { sym(handle, c"nvmlDeviceGetTemperature") },
+        get_temp_threshold: unsafe { sym(handle, c"nvmlDeviceGetTemperatureThreshold") },
         get_fan: unsafe { sym(handle, c"nvmlDeviceGetFanSpeed") },
+        get_fan_rpm: unsafe { sym(handle, c"nvmlDeviceGetFanSpeedRPM") },
         get_power: unsafe { sym(handle, c"nvmlDeviceGetPowerUsage") },
         get_power_limit: unsafe { sym(handle, c"nvmlDeviceGetPowerManagementLimit") },
         get_clock: unsafe { sym(handle, c"nvmlDeviceGetClockInfo") },
         get_max_clock: unsafe { sym(handle, c"nvmlDeviceGetMaxClockInfo") },
         get_pcie_gen: unsafe { sym(handle, c"nvmlDeviceGetCurrPcieLinkGeneration") },
         get_pcie_width: unsafe { sym(handle, c"nvmlDeviceGetCurrPcieLinkWidth") },
+        get_pcie_throughput: unsafe { sym(handle, c"nvmlDeviceGetPcieThroughput") },
+        get_pcie_replay: unsafe { sym(handle, c"nvmlDeviceGetPcieReplayCounter") },
     })
 }
 
@@ -298,10 +325,32 @@ pub(crate) fn query_gpus() -> Option<Vec<NvmlGpuRow>> {
                 row.temp = Some(t as f32);
             }
         }
+        if let Some(f) = lib.get_temp_threshold {
+            let mut t = 0u32;
+            if unsafe { f(dev, NVML_TEMPERATURE_THRESHOLD_SLOWDOWN, &mut t) } == NVML_SUCCESS
+                && t > 0
+            {
+                row.temp_max = Some(t as f32);
+            } else if unsafe { f(dev, NVML_TEMPERATURE_THRESHOLD_GPU_MAX, &mut t) } == NVML_SUCCESS
+                && t > 0
+            {
+                row.temp_max = Some(t as f32);
+            }
+        }
         if let Some(f) = lib.get_fan {
             let mut pct = 0u32;
             if unsafe { f(dev, &mut pct) } == NVML_SUCCESS {
                 row.fan_pct = Some((pct as f32).clamp(0.0, 100.0));
+            }
+        }
+        if let Some(f) = lib.get_fan_rpm {
+            let mut info = NvmlFanSpeedInfo {
+                version: (1u32 << 24) | std::mem::size_of::<NvmlFanSpeedInfo>() as u32,
+                fan: 0,
+                speed: 0,
+            };
+            if unsafe { f(dev, &mut info) } == NVML_SUCCESS {
+                row.fan_rpm = Some(info.speed);
             }
         }
         if let Some(f) = lib.get_power {
@@ -342,6 +391,22 @@ pub(crate) fn query_gpus() -> Option<Vec<NvmlGpuRow>> {
             let mut w = 0u32;
             if unsafe { f(dev, &mut w) } == NVML_SUCCESS && w > 0 && w <= 64 {
                 row.pcie_width = Some(w);
+            }
+        }
+        if let Some(f) = lib.get_pcie_throughput {
+            let mut tx = 0u32;
+            if unsafe { f(dev, NVML_PCIE_UTIL_TX_BYTES, &mut tx) } == NVML_SUCCESS {
+                row.pcie_tx_kbps = Some(tx);
+            }
+            let mut rx = 0u32;
+            if unsafe { f(dev, NVML_PCIE_UTIL_RX_BYTES, &mut rx) } == NVML_SUCCESS {
+                row.pcie_rx_kbps = Some(rx);
+            }
+        }
+        if let Some(f) = lib.get_pcie_replay {
+            let mut r = 0u32;
+            if unsafe { f(dev, &mut r) } == NVML_SUCCESS {
+                row.pcie_replays = Some(r);
             }
         }
         rows.push(row);

@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use crate::collector::GpuSource;
-use crate::gpu_process::{GpuAdapters, ProcessGpu, ProcessGpuEngine};
+use crate::gpu_process::{GpuAdapters, GpuMemoryLayout, ProcessGpu, ProcessGpuEngine};
 
 pub(super) const SAMPLE_MIN_INTERVAL: Duration = Duration::from_millis(1500);
 
@@ -703,10 +703,20 @@ impl GpuSource for LinuxGpuSource {
 
     fn memory_available(&self) -> [bool; 2] {
         if self.adapters.listed.is_empty() && self.slot_map.is_empty() {
-            [false, false]
-        } else {
-            [true, true]
+            return [false, false];
         }
+        let has_dedicated = self
+            .adapters
+            .listed
+            .values()
+            .any(|l| *l == GpuMemoryLayout::Discrete);
+        let nvidia = super::hardware::nvidia_luids();
+        let has_shared = self
+            .adapters
+            .listed
+            .iter()
+            .any(|(luid, l)| *l == GpuMemoryLayout::Unified || !nvidia.values().any(|v| v == luid));
+        [has_dedicated, has_shared]
     }
 
     fn unknown_adapters(&self) -> &HashSet<u64> {

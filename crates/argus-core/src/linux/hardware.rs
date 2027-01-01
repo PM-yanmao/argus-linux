@@ -17,10 +17,10 @@ use crate::hardware::disk_details::{
 };
 use crate::hardware::{
     BatteryInfo, BatteryStats, CcdTemperature, CoreTemperature, CpuCoreSensors, CpuFanReading,
-    CpuInfo, CpuMetric, CpuMetricKind, CpuPower, CpuSensorSource, CpuSensors, CpuThread, DiskInfo,
-    DiskStats, GpuDetails, GpuInfo, GpuStats, GpuUtilSource, Hardware, IntegratedGpuSensors,
-    L3Cache, MemoryInfo, MemorySensors, MemorySlot, MemoryTemperature, NicInfo, NicStats,
-    NpuStats, SensorState,
+    CpuIdle, CpuInfo, CpuMetric, CpuMetricKind, CpuPower, CpuSensorSource, CpuSensors, CpuThread,
+    DiskInfo, DiskStats, GpuDetails, GpuInfo, GpuPowerSource, GpuStats, GpuUtilSource, Hardware,
+    IntegratedGpuSensors, L3Cache, MemoryInfo, MemorySensors, MemorySlot, MemoryTemperature,
+    NicInfo, NicStats, NpuStats, SensorState,
 };
 
 #[derive(Default)]
@@ -138,6 +138,8 @@ pub struct LinuxHardwareSource {
     cached_fdinfo: HashMap<String, (u64, u64)>,
     prev_fdinfo_engines: super::gpu::Devices,
     cached_fdinfo_util: HashMap<String, [f32; 5]>,
+    prev_cpu_idle: Vec<Option<[u64; 3]>>,
+    cpu_idle_at: Option<Instant>,
     last_io_at: Option<Instant>,
 }
 
@@ -206,6 +208,8 @@ impl LinuxHardwareSource {
             cached_fdinfo: HashMap::new(),
             prev_fdinfo_engines: HashMap::new(),
             cached_fdinfo_util: HashMap::new(),
+            prev_cpu_idle: Vec::new(),
+            cpu_idle_at: None,
             last_io_at: None,
         }
     }
@@ -880,6 +884,45 @@ fn read_cpu_info() -> CpuDiscovery {
         info.performance_cores = p_count;
         info.efficiency_cores = e_count;
         info.low_power_cores = lp_count;
+    } else if info.cores >= 2 {
+        // Fallback hybrid detection for AMD Zen 4c/5c and ARM big.LITTLE via max freq / capacity.
+        let mut core_score: HashMap<u32, u64> = HashMap::new();
+        for t in &threads {
+            let cpu = t.processor as u32;
+            let base = format!("/sys/devices/system/cpu/cpu{cpu}");
+            let score = read_u64(Path::new(&format!("{base}/cpufreq/cpuinfo_max_freq")))
+                .or_else(|| read_u64(Path::new(&format!("{base}/cpu_capacity"))))
+                .unwrap_or(0);
+            if score > 0 {
+                core_score
+                    .entry(t.core)
+                    .and_modify(|s| *s = (*s).max(score))
+                    .or_insert(score);
+            }
+        }
+        if core_score.len() == info.cores as usize {
+            let min_s = core_score.values().copied().min().unwrap_or(0);
+            let max_s = core_score.values().copied().max().unwrap_or(0);
+            if max_s > min_s {
+                let mut p_count = 0u32;
+                let mut e_count = 0u32;
+                for c in 0..info.cores {
+                    if core_score.get(&c).copied().unwrap_or(max_s) < max_s {
+                        e_count += 1;
+                    } else {
+                        p_count += 1;
+                    }
+                }
+                if p_count > 0 && e_count > 0 {
+                    info.hybrid = true;
+                    info.performance_cores = p_count;
+                    info.efficiency_cores = e_count;
+                    for t in &mut threads {
+                        t.efficient = core_score.get(&t.core).copied().unwrap_or(max_s) < max_s;
+                    }
+                }
+            }
+        }
     }
 
     info.l3_caches = l3_caches;
@@ -911,6 +954,106 @@ fn parse_brand_base_mhz(name: &str) -> Option<u32> {
             _ => None,
         }
     }
+}
+
+fn bucket_cpuidle_state(state_idx: u32, name: &str) -> usize {
+    let upper = name.trim().to_ascii_uppercase();
+    if upper.starts_with("C10")
+        || upper.starts_with("C3")
+        || upper.starts_with("C4")
+        || upper.starts_with("C6")
+        || upper.starts_with("C8")
+    {
+        2
+    } else if upper.starts_with("C1E") || upper.starts_with("C2") {
+        1
+    } else if upper.starts_with("C1") {
+        0
+    } else if state_idx >= 3 {
+        2
+    } else if state_idx == 2 {
+        1
+    } else {
+        0
+    }
+}
+
+fn read_cpu_idle_us(logical: u32) -> Vec<Option<[u64; 3]>> {
+    let mut out = Vec::with_capacity(logical as usize);
+    for cpu in 0..logical {
+        let dir = format!("/sys/devices/system/cpu/cpu{cpu}/cpuidle");
+        let Ok(entries) = fs::read_dir(&dir) else {
+            out.push(None);
+            continue;
+        };
+        let mut buckets = [0u64; 3];
+        let mut found = false;
+        for entry in entries.flatten() {
+            let fname = entry.file_name().to_string_lossy().into_owned();
+            let Some(idx_s) = fname.strip_prefix("state") else {
+                continue;
+            };
+            let Ok(idx) = idx_s.parse::<u32>() else {
+                continue;
+            };
+            if idx == 0 {
+                continue;
+            }
+            let path = entry.path();
+            let Some(time_us) = read_u64(&path.join("time")) else {
+                continue;
+            };
+            let name = read_trimmed(&path.join("name")).unwrap_or_default();
+            let slot = bucket_cpuidle_state(idx, &name);
+            buckets[slot] = buckets[slot].saturating_add(time_us);
+            found = true;
+        }
+        out.push(found.then_some(buckets));
+    }
+    out
+}
+
+fn sample_cpu_idle(
+    logical: u32,
+    prev: &mut Vec<Option<[u64; 3]>>,
+    last_at: &mut Option<Instant>,
+    now: Instant,
+) -> Vec<CpuIdle> {
+    let cur = read_cpu_idle_us(logical);
+    let dt_us = last_at.map(|t| now.saturating_duration_since(t).as_micros() as f64);
+    *last_at = Some(now);
+    let old = std::mem::replace(prev, cur.clone());
+    let Some(dt_us) = dt_us.filter(|&d| d >= 1000.0) else {
+        return Vec::new();
+    };
+    if old.len() != cur.len() {
+        return Vec::new();
+    }
+    let mut out = Vec::with_capacity(cur.len());
+    let mut any = false;
+    for (p, c) in old.into_iter().zip(cur.into_iter()) {
+        if let (Some(pv), Some(cv)) = (p, c) {
+            let pct = |i: usize| -> Option<f32> {
+                if cv[i] < pv[i] {
+                    return None;
+                }
+                let d = (cv[i] - pv[i]) as f64;
+                Some(((d / dt_us) * 100.0).clamp(0.0, 100.0) as f32)
+            };
+            let idle = CpuIdle {
+                c1: pct(0),
+                c2: pct(1),
+                c3: pct(2),
+            };
+            if idle.c1.is_some() || idle.c2.is_some() || idle.c3.is_some() {
+                any = true;
+            }
+            out.push(idle);
+        } else {
+            out.push(CpuIdle::default());
+        }
+    }
+    if any { out } else { Vec::new() }
 }
 
 fn read_core_mhz(logical: u32) -> (Option<u32>, Vec<u32>) {
@@ -1119,10 +1262,35 @@ fn discover_hwmon() -> (
         }
     }
 
-    let (pkg_path, crit_path) = match cpu_temp {
+    let (mut pkg_path, crit_path) = match cpu_temp {
         Some((_, p, c)) => (Some(p), c),
         None => (None, None),
     };
+    if pkg_path.is_none()
+        && let Ok(entries) = fs::read_dir("/sys/class/thermal")
+    {
+        let mut zones: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+        zones.sort();
+        for z in zones {
+            let Some(fname) = z.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if !fname.starts_with("thermal_zone") {
+                continue;
+            }
+            let ztype = read_trimmed(&z.join("type")).unwrap_or_default();
+            if matches!(
+                ztype.as_str(),
+                "x86_pkg_temp" | "cpu-thermal" | "soc_thermal" | "soc-thermal"
+            ) {
+                let temp = z.join("temp");
+                if temp.is_file() {
+                    pkg_path = Some(temp);
+                    break;
+                }
+            }
+        }
+    }
     (
         pkg_path,
         crit_path,
@@ -1429,10 +1597,14 @@ fn discover_drm_gpus(mem_total: u64) -> Vec<DrmGpu> {
             });
 
         let hwmon_dir = first_hwmon_dir(&dev);
-        let temp_max = hwmon_dir
-            .as_ref()
-            .and_then(|h| read_trimmed(&h.join("temp1_crit")))
-            .and_then(|s| parse_hwmon_temp_millic(&s));
+        let temp_max = nv_match
+            .and_then(|r| r.temp_max)
+            .or_else(|| {
+                hwmon_dir
+                    .as_ref()
+                    .and_then(|h| read_trimmed(&h.join("temp1_crit")))
+                    .and_then(|s| parse_hwmon_temp_millic(&s))
+            });
 
         let luid = name
             .strip_prefix("card")
@@ -1604,7 +1776,9 @@ struct NvidiaSmiRow {
     mem_used: u64,
     mem_total: u64,
     temp: Option<f32>,
+    temp_max: Option<f32>,
     fan_pct: Option<f32>,
+    fan_rpm: Option<u32>,
     power_w: Option<f32>,
     power_limit_w: Option<f32>,
     clock_mhz: Option<f32>,
@@ -1612,6 +1786,9 @@ struct NvidiaSmiRow {
     mem_clock_mhz: Option<f32>,
     pcie_gen: Option<u32>,
     pcie_width: Option<u32>,
+    pcie_tx_kbps: Option<u32>,
+    pcie_rx_kbps: Option<u32>,
+    pcie_replays: Option<u32>,
 }
 
 fn parse_nvidia_smi_csv(text: &str) -> Vec<NvidiaSmiRow> {
@@ -1661,7 +1838,9 @@ fn parse_nvidia_smi_csv(text: &str) -> Vec<NvidiaSmiRow> {
                     .map(|mb| (mb * 1024.0 * 1024.0).round() as u64)
                     .unwrap_or(0),
                 temp: parse_f(cols[9]),
+                temp_max: None,
                 fan_pct: parse_f(cols[10]),
+                fan_rpm: None,
                 power_w: parse_f(cols[11]),
                 power_limit_w: parse_f(cols[12]),
                 clock_mhz: parse_f(cols[13]),
@@ -1669,6 +1848,9 @@ fn parse_nvidia_smi_csv(text: &str) -> Vec<NvidiaSmiRow> {
                 mem_clock_mhz: parse_f(cols[15]),
                 pcie_gen: parse_u(cols[16]).filter(|&g| g > 0),
                 pcie_width: parse_u(cols[17]).filter(|&w| w > 0 && w <= 64),
+                pcie_tx_kbps: None,
+                pcie_rx_kbps: None,
+                pcie_replays: None,
             })
         })
         .collect()
@@ -1692,7 +1874,9 @@ fn query_nvidia_smi() -> Vec<NvidiaSmiRow> {
                 mem_used: r.mem_used,
                 mem_total: r.mem_total,
                 temp: r.temp,
+                temp_max: r.temp_max,
                 fan_pct: r.fan_pct,
+                fan_rpm: r.fan_rpm,
                 power_w: r.power_w,
                 power_limit_w: r.power_limit_w,
                 clock_mhz: r.clock_mhz,
@@ -1700,6 +1884,9 @@ fn query_nvidia_smi() -> Vec<NvidiaSmiRow> {
                 mem_clock_mhz: r.mem_clock_mhz,
                 pcie_gen: r.pcie_gen,
                 pcie_width: r.pcie_width,
+                pcie_tx_kbps: r.pcie_tx_kbps,
+                pcie_rx_kbps: r.pcie_rx_kbps,
+                pcie_replays: r.pcie_replays,
             })
             .collect();
     }
@@ -1954,6 +2141,11 @@ fn sample_gpus(
                 if let Some(cap) = read_u64(&h.join("power1_cap")) {
                     stats.board_power_limit = Some(cap as f32 / 1_000_000.0);
                 }
+                if stats.voltage_mv.is_none()
+                    && let Some(mv) = read_u64(&h.join("in0_input"))
+                {
+                    stats.voltage_mv = u32::try_from(mv).ok().filter(|&v| v > 0);
+                }
                 if stats.clock_mhz.is_none()
                     && let Some(hz) = read_u64(&h.join("freq1_input"))
                 {
@@ -1998,17 +2190,37 @@ fn sample_gpus(
                     stats.info = card.info.clone();
                 }
                 stats.temperature = stats.temperature.or(row.temp);
-                stats.board_power = stats.board_power.or(row.power_w);
+                stats.fan_rpm = stats.fan_rpm.or(row.fan_rpm);
+                if row.power_w.is_some() && stats.board_power.is_none() {
+                    stats.board_power = row.power_w;
+                    stats.power_source = Some(GpuPowerSource::Nvml);
+                }
                 stats.board_power_limit = stats.board_power_limit.or(row.power_limit_w);
                 stats.clock_mhz = stats.clock_mhz.or(row.clock_mhz);
                 stats.clock_max_mhz = stats.clock_max_mhz.or(row.clock_max_mhz);
                 stats.memory_clock_mhz = stats.memory_clock_mhz.or(row.mem_clock_mhz);
+                if let (Some(tmax), Some(tcur)) = (row.temp_max.or(card.info.temperature_max), stats.temperature) {
+                    details.thermal_margin_c = details.thermal_margin_c.or(Some((tmax - tcur).max(0.0)));
+                    has_details = true;
+                }
                 if let Some(mu) = row.mem_util {
                     details.memory_activity = Some(mu);
                     has_details = true;
                 }
                 if let Some(fp) = row.fan_pct {
                     details.fan_percent = Some(fp);
+                    has_details = true;
+                }
+                if let Some(tx) = row.pcie_tx_kbps {
+                    details.tx_kbps = Some(tx);
+                    has_details = true;
+                }
+                if let Some(rx) = row.pcie_rx_kbps {
+                    details.rx_kbps = Some(rx);
+                    has_details = true;
+                }
+                if let Some(rep) = row.pcie_replays {
+                    details.replays = Some(rep);
                     has_details = true;
                 }
                 if let Some(pcie_gen) = row.pcie_gen {
@@ -2019,6 +2231,13 @@ fn sample_gpus(
                     details.lanes = details.lanes.or(Some(lanes));
                     has_details = true;
                 }
+            }
+
+            if stats.power.is_none()
+                && let (Some(p), Some(limit)) = (stats.board_power, stats.board_power_limit)
+                && limit > 0.0
+            {
+                stats.power = Some((p / limit * 100.0).clamp(0.0, 200.0));
             }
 
             if super::gpu::global_monitor() && card.reported_source != Some(stats.util_source) {
@@ -2351,6 +2570,156 @@ fn sample_disks(
 }
 
 /// On-demand Linux disk identity from sysfs. Live temperatures come from sample_disks.
+fn parse_scsi_vpd_pg80(data: &[u8]) -> Option<String> {
+    if data.len() < 4 || data[1] != 0x80 {
+        return None;
+    }
+    let page_len = u16::from_be_bytes([data[2], data[3]]) as usize;
+    let end = 4usize.checked_add(page_len)?.min(data.len());
+    let s = String::from_utf8_lossy(&data[4..end]).trim().to_owned();
+    (!s.is_empty() && !s.chars().any(char::is_control)).then_some(s)
+}
+
+#[repr(C)]
+#[derive(Default)]
+struct NvmeAdminCmd {
+    opcode: u8,
+    flags: u8,
+    rsvd1: u16,
+    nsid: u32,
+    cdw2: u32,
+    cdw3: u32,
+    metadata: u64,
+    addr: u64,
+    metadata_len: u32,
+    data_len: u32,
+    cdw10: u32,
+    cdw11: u32,
+    cdw12: u32,
+    cdw13: u32,
+    cdw14: u32,
+    cdw15: u32,
+    timeout_ms: u32,
+    result: u32,
+}
+
+const NVME_IOCTL_ADMIN_CMD: libc::c_ulong = 0xC048_4E41;
+
+fn map_nvme_err(err: &std::io::Error) -> DiskQueryState {
+    if matches!(
+        err.kind(),
+        std::io::ErrorKind::PermissionDenied
+    ) || matches!(err.raw_os_error(), Some(libc::EACCES | libc::EPERM))
+    {
+        DiskQueryState::AccessDenied
+    } else {
+        DiskQueryState::Unavailable
+    }
+}
+
+fn query_nvme_admin(
+    ctrl_name: &str,
+) -> (
+    Option<crate::hardware::disk_details::NvmeIdentity>,
+    Option<crate::hardware::disk_details::NvmeHealth>,
+    Vec<DiskQueryStatus>,
+) {
+    use std::os::unix::io::AsRawFd;
+    let dev_path = format!("/dev/{ctrl_name}");
+    let file = match fs::File::open(&dev_path) {
+        Ok(f) => f,
+        Err(err) => {
+            let state = map_nvme_err(&err);
+            return (
+                None,
+                None,
+                vec![
+                    DiskQueryStatus {
+                        query: DiskQuery::NvmeIdentity,
+                        state,
+                        win32_error: None,
+                    },
+                    DiskQueryStatus {
+                        query: DiskQuery::NvmeHealth,
+                        state,
+                        win32_error: None,
+                    },
+                ],
+            );
+        }
+    };
+    let fd = file.as_raw_fd();
+    let mut queries = Vec::new();
+
+    // Identify Controller (CNS = 1, 4096 bytes)
+    let mut id_buf = vec![0u8; 4096];
+    let mut id_cmd = NvmeAdminCmd {
+        opcode: 0x06,
+        addr: id_buf.as_mut_ptr() as u64,
+        data_len: id_buf.len() as u32,
+        cdw10: 1,
+        ..Default::default()
+    };
+    let rc = unsafe { libc::ioctl(fd, NVME_IOCTL_ADMIN_CMD, &mut id_cmd) };
+    let nvme_identity = if rc == 0 {
+        let id = crate::hardware::disk_details::nvme::identify(&id_buf);
+        queries.push(DiskQueryStatus {
+            query: DiskQuery::NvmeIdentity,
+            state: if id.is_some() {
+                DiskQueryState::Ready
+            } else {
+                DiskQueryState::InvalidData
+            },
+            win32_error: None,
+        });
+        id
+    } else {
+        let err = std::io::Error::last_os_error();
+        queries.push(DiskQueryStatus {
+            query: DiskQuery::NvmeIdentity,
+            state: map_nvme_err(&err),
+            win32_error: None,
+        });
+        None
+    };
+
+    // SMART / Health Log Page 02h (512 bytes = 128 dwords -> numdl = 127)
+    let mut log_buf = [0u8; 512];
+    let mut log_cmd = NvmeAdminCmd {
+        opcode: 0x02,
+        nsid: 0xFFFF_FFFF,
+        addr: log_buf.as_mut_ptr() as u64,
+        data_len: log_buf.len() as u32,
+        cdw10: 0x02 | (127 << 16),
+        ..Default::default()
+    };
+    let rc = unsafe { libc::ioctl(fd, NVME_IOCTL_ADMIN_CMD, &mut log_cmd) };
+    let nvme_health = if rc == 0 {
+        let ver = nvme_identity.as_ref().and_then(|i| i.version);
+        let h = crate::hardware::disk_details::nvme::health(&log_buf, ver);
+        queries.push(DiskQueryStatus {
+            query: DiskQuery::NvmeHealth,
+            state: if h.is_some() {
+                DiskQueryState::Ready
+            } else {
+                DiskQueryState::InvalidData
+            },
+            win32_error: None,
+        });
+        h
+    } else {
+        let err = std::io::Error::last_os_error();
+        queries.push(DiskQueryStatus {
+            query: DiskQuery::NvmeHealth,
+            state: map_nvme_err(&err),
+            win32_error: None,
+        });
+        None
+    };
+
+    (nvme_identity, nvme_health, queries)
+}
+
 pub fn disk_details(index: u32) -> DiskDetails {
     let queried_at = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -2378,7 +2747,8 @@ pub fn disk_details(index: u32) -> DiskDetails {
     let serial_number = nvme_ctrl
         .as_ref()
         .and_then(|c| read_trimmed(&c.join("serial")))
-        .or_else(|| read_trimmed(&sys.join("device/serial")));
+        .or_else(|| read_trimmed(&sys.join("device/serial")))
+        .or_else(|| fs::read(sys.join("device/vpd_pg80")).ok().and_then(|b| parse_scsi_vpd_pg80(&b)));
     let firmware_revision = nvme_ctrl
         .as_ref()
         .and_then(|c| read_trimmed(&c.join("firmware_rev")))
@@ -2423,12 +2793,18 @@ pub fn disk_details(index: u32) -> DiskDetails {
         })
     });
 
-    // hwmon reports temperature only. Do not invent a SMART log with 100% life.
-    let queries = vec![DiskQueryStatus {
+    let mut queries = vec![DiskQueryStatus {
         query: DiskQuery::Identity,
         state: DiskQueryState::Ready,
         win32_error: None,
     }];
+    let (nvme_identity, nvme_health) = if let Some(ctrl) = nvme_controller(name) {
+        let (id, health, nvme_q) = query_nvme_admin(ctrl);
+        queries.extend(nvme_q);
+        (id, health)
+    } else {
+        (None, None)
+    };
 
     DiskDetails {
         index,
@@ -2448,6 +2824,8 @@ pub fn disk_details(index: u32) -> DiskDetails {
         physical_sector_bytes,
         trim_enabled,
         pcie_link,
+        nvme_identity,
+        nvme_health,
         driver: disk_driver_name(name),
         via_service: false,
         queries,
@@ -3288,10 +3666,18 @@ impl HardwareSource for LinuxHardwareSource {
             }
         }
 
+        let cpu_idle = sample_cpu_idle(
+            self.cpu_info.logical,
+            &mut self.prev_cpu_idle,
+            &mut self.cpu_idle_at,
+            now,
+        );
+
         let mut hw = Hardware {
             cpu: self.cpu_info.clone(),
             cpu_mhz,
             core_mhz,
+            cpu_idle,
             power,
             cpu_sensors,
             memory: self.memory_info.clone(),
@@ -4113,5 +4499,20 @@ E:MEMORY_DEVICE_1_LOCATOR=DIMM 1
             unescape_mount_path("/mnt/my\\040drive\\011tab\\134dir\\012x"),
             "/mnt/my drive\ttab\\dir\nx"
         );
+    }
+
+    #[test]
+    fn parses_scsi_vpd_pg80_and_cpuidle_buckets() {
+        let mut vpd = vec![0x00, 0x80, 0x00, 0x0A];
+        vpd.extend_from_slice(b"ABC12345  ");
+        assert_eq!(parse_scsi_vpd_pg80(&vpd).as_deref(), Some("ABC12345"));
+        assert_eq!(parse_scsi_vpd_pg80(&[0x00, 0x83, 0x00, 0x02, 1, 2]), None);
+
+        assert_eq!(bucket_cpuidle_state(1, "C1"), 0);
+        assert_eq!(bucket_cpuidle_state(2, "C1E"), 1);
+        assert_eq!(bucket_cpuidle_state(2, "C2"), 1);
+        assert_eq!(bucket_cpuidle_state(3, "C6"), 2);
+        assert_eq!(bucket_cpuidle_state(4, "C10"), 2);
+        assert_eq!(std::mem::size_of::<NvmeAdminCmd>(), 72);
     }
 }

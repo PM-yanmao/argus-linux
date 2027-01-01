@@ -258,6 +258,12 @@ jobs:
           Choose amd64/x86_64 for Intel and AMD PCs, or arm64/aarch64 for 64-bit ARM Linux.
           ARM64 packages are built and tested on native CI runners. Physical ARM desktop and GPU testing is pending.
 
+          ### v0.10.1-linux.10
+
+          - 修复 NVIDIA 混合显卡每进程统计嵌套错误、fdinfo 重置卡死 0%、RAPL 排序、AMD Tdie/Tccd 温度归类、进程 I/O 与磁盘 I/O 混用、`comm` 15 字节截断及 `lookup_username` 解析等数据采集缺陷。 / Fix NVIDIA hybrid per-process nesting, fdinfo reset freeze, RAPL ordering, AMD Tdie/Tccd sensors, process vs disk I/O separation, 15-byte `comm` truncation, and `lookup_username` parsing.
+          - 优化 CPU 基础频率、RAPL 休眠跨度防护、挂载点反转义与递归 slave 解析、磁盘总线识别、网卡断开过滤、电池状态/功率符号、Xe 稀疏引擎实例及模块映射过滤。 / Refine CPU base clock, RAPL suspend guards, mount unescaping and recursive slave resolution, disk bus detection, NIC filtering, battery state/rate signs, sparse Xe engine probing, and module map filtering.
+          - 新增 Linux 扩展进程计数器（`ProcessExtra`）、CPU 空闲驻留（`cpuidle`）、热区回退、AMD/ARM 大小核识别、NVML 扩展指标（风扇 RPM/PCIe 吞吐/温度阈值）、GPU 功耗占比/电压及 NVMe SMART/Health（`NVME_IOCTL_ADMIN_CMD`）与 SCSI VPD 序列号采集。 / Add Linux `ProcessExtra` counters, CPU idle residency, thermal zone fallback, AMD/ARM hybrid detection, extended NVML metrics, GPU power budget/voltage, NVMe SMART/Health ioctl, and SCSI VPD serials.
+
           ### v0.10.1-linux.9
 
           - 修复 Plasma 6 面板监控尺寸，新增桌面小组件、动态托盘图标、无边框工具窗口和监控预览。 / Fix Plasma panel sizing and add desktop widgets, live tray icons, borderless tools and monitor previews.

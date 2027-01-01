@@ -7,7 +7,7 @@ mod ata_statistics;
 #[cfg(windows)]
 mod io;
 mod legacy;
-mod nvme;
+pub(crate) mod nvme;
 mod pcie;
 mod scsi;
 mod usb;

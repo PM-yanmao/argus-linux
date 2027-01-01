@@ -3,14 +3,14 @@
 use std::collections::HashMap;
 use std::fs;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use crate::ExtraCounters;
 use crate::app_windows::{TaskbarWindow, WindowScan};
 use crate::collector::ProcessSource;
 use crate::identity::{NtBirthTicks, ProcessBirthMs};
 use crate::meta::MetaStore;
-use crate::process::{CoreLimits, ProcessCounters, ProcessRow, Processors};
+use crate::process::{CoreLimits, Facts, ProcessCounters, ProcessExtra, ProcessRow, Processors};
 use crate::signatures::SignatureStore;
 use crate::system::CycleUsage;
 
@@ -79,13 +79,17 @@ pub fn parse_proc_pid_stat(text: &str) -> Option<ProcStat> {
     })
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, PartialEq, Eq)]
 struct ProcStatus {
     uid: Option<u32>,
+    euid: Option<u32>,
     vm_rss: u64,
     rss_anon: u64,
     vm_swap: u64,
-    vm_peak: u64,
+    vm_hwm: u64,
+    vm_peak_vsize: u64,
+    voluntary_ctxt_switches: u64,
+    nonvoluntary_ctxt_switches: u64,
 }
 
 fn parse_proc_status(text: &str) -> ProcStatus {
@@ -97,12 +101,21 @@ fn parse_proc_status(text: &str) -> ProcStatus {
         let v = v.trim();
         match k {
             "Uid" => {
-                s.uid = v.split_whitespace().next().and_then(|x| x.parse().ok());
+                let mut it = v.split_whitespace().filter_map(|x| x.parse::<u32>().ok());
+                s.uid = it.next();
+                s.euid = it.next().or(s.uid);
             }
             "VmRSS" => s.vm_rss = parse_kb(v),
             "RssAnon" => s.rss_anon = parse_kb(v),
             "VmSwap" => s.vm_swap = parse_kb(v),
-            "VmHWM" => s.vm_peak = parse_kb(v),
+            "VmHWM" => s.vm_hwm = parse_kb(v),
+            "VmPeak" => s.vm_peak_vsize = parse_kb(v),
+            "voluntary_ctxt_switches" => {
+                s.voluntary_ctxt_switches = v.parse::<u64>().unwrap_or(0);
+            }
+            "nonvoluntary_ctxt_switches" => {
+                s.nonvoluntary_ctxt_switches = v.parse::<u64>().unwrap_or(0);
+            }
             _ => {}
         }
     }
@@ -152,6 +165,15 @@ fn parse_proc_io(text: &str) -> ProcIo {
 #[derive(Clone, Copy)]
 struct PrevSample {
     cpu_ticks: u64,
+    utime: u64,
+    stime: u64,
+    page_faults: u64,
+    hard_faults: u64,
+    ctxt_switches: u64,
+    syscr: u64,
+    syscw: u64,
+    peak_threads: u32,
+    peak_commit: u64,
     starttime_ticks: u64,
     io_readable: bool,
     io_rchar: u64,
@@ -298,6 +320,10 @@ impl ProcessSource for LinuxProcessSource {
 
     fn sample(&mut self, logical_cpus: u32, _precise_idle_fraction: Option<f64>) -> Vec<ProcessRow> {
         let started = Instant::now();
+        let now_unix_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
         self.last_started = Some(started);
         let dt_secs = self
             .last_sample_at
@@ -379,21 +405,6 @@ impl ProcessSource for LinuxProcessSource {
                 None => (0, 0, None, None),
             };
 
-            let first_seen = prev.map_or(started, |p| p.first_seen);
-            next_prev.insert(
-                pid,
-                PrevSample {
-                    cpu_ticks,
-                    starttime_ticks: stat.starttime_ticks,
-                    io_readable: io_opt.is_some(),
-                    io_rchar: io.rchar,
-                    io_wchar: io.wchar,
-                    disk_read_bytes: io.read_bytes,
-                    disk_write_bytes,
-                    first_seen,
-                },
-            );
-
             let working_set = if status.vm_rss > 0 {
                 status.vm_rss
             } else {
@@ -405,6 +416,37 @@ impl ProcessSource for LinuxProcessSource {
                 working_set
             };
             let commit = private_ws.saturating_add(status.vm_swap);
+            let page_faults_u64 = stat.minflt.saturating_add(stat.majflt);
+            let ctxt_switches = status
+                .voluntary_ctxt_switches
+                .saturating_add(status.nonvoluntary_ctxt_switches);
+            let peak_threads = prev
+                .map_or(stat.num_threads, |p| p.peak_threads.max(stat.num_threads));
+            let peak_commit = prev.map_or(commit, |p| p.peak_commit.max(commit));
+
+            let first_seen = prev.map_or(started, |p| p.first_seen);
+            next_prev.insert(
+                pid,
+                PrevSample {
+                    cpu_ticks,
+                    utime: stat.utime,
+                    stime: stat.stime,
+                    page_faults: page_faults_u64,
+                    hard_faults: stat.majflt,
+                    ctxt_switches,
+                    syscr: io.syscr,
+                    syscw: io.syscw,
+                    peak_threads,
+                    peak_commit,
+                    starttime_ticks: stat.starttime_ticks,
+                    io_readable: io_opt.is_some(),
+                    io_rchar: io.rchar,
+                    io_wchar: io.wchar,
+                    disk_read_bytes: io.read_bytes,
+                    disk_write_bytes,
+                    first_seen,
+                },
+            );
 
             let exe_path = fs::read_link(proc_dir.join("exe"))
                 .ok()
@@ -446,6 +488,72 @@ impl ProcessSource for LinuxProcessSource {
             let file_meta = exe_path
                 .as_deref()
                 .and_then(|p| self.meta.get_or_request(p));
+            let extra = self.extra.covers(pid).then(|| {
+                let kernel_share = match prev {
+                    Some(p) => {
+                        let du = stat.utime.saturating_sub(p.utime);
+                        let ds = stat.stime.saturating_sub(p.stime);
+                        let dt_cpu = du.saturating_add(ds);
+                        if dt_cpu > 0 {
+                            ds as f32 / dt_cpu as f32
+                        } else if cpu_ticks > 0 {
+                            stat.stime as f32 / cpu_ticks as f32
+                        } else {
+                            0.0
+                        }
+                    }
+                    None if cpu_ticks > 0 => stat.stime as f32 / cpu_ticks as f32,
+                    None => 0.0,
+                };
+                let cpu_kernel = (cpu * kernel_share).clamp(0.0, cpu);
+                let cpu_user = (cpu - cpu_kernel).max(0.0);
+                let rate = |cur: u64, old: u64| match dt_secs {
+                    Some(dt) => (cur.saturating_sub(old) as f64 / dt).round() as u64,
+                    None => 0,
+                };
+                let (page_fault_rate, hard_fault_rate, context_switch_rate, io_read_ops, io_write_ops) =
+                    match prev {
+                        Some(p) => (
+                            rate(page_faults_u64, p.page_faults),
+                            rate(stat.majflt, p.hard_faults),
+                            rate(ctxt_switches, p.ctxt_switches),
+                            if io_opt.is_some() && p.io_readable {
+                                rate(io.syscr, p.syscr)
+                            } else {
+                                0
+                            },
+                            if io_opt.is_some() && p.io_readable {
+                                rate(io.syscw, p.syscw)
+                            } else {
+                                0
+                            },
+                        ),
+                        None => (0, 0, 0, 0, 0),
+                    };
+                Box::new(ProcessExtra {
+                    cpu_kernel,
+                    cpu_user,
+                    shared_ws: working_set.saturating_sub(private_ws),
+                    peak_commit,
+                    peak_virtual_size: status.vm_peak_vsize.max(stat.vsize_bytes),
+                    hard_faults: stat.majflt.min(u32::MAX as u64) as u32,
+                    page_fault_rate,
+                    hard_fault_rate,
+                    context_switch_rate,
+                    context_switches: ctxt_switches,
+                    io_read_ops,
+                    io_write_ops,
+                    io_read_ops_total: io.syscr,
+                    io_write_ops_total: io.syscw,
+                    disk_read_total: io_opt.map(|i| i.read_bytes),
+                    disk_write_total: io_opt.map(|_| disk_write_bytes),
+                    peak_threads,
+                    runtime: create_time
+                        .is_known()
+                        .then(|| now_unix_ms.saturating_sub(create_time.0.max(0) as u64)),
+                    ..Default::default()
+                })
+            });
             rows.push(ProcessRow {
                 pid,
                 ppid: stat.ppid,
@@ -456,14 +564,18 @@ impl ProcessSource for LinuxProcessSource {
                 path: exe_path,
                 description: file_meta.as_ref().and_then(|m| m.description.clone()),
                 icon: file_meta.as_ref().and_then(|m| m.icon),
+                facts: Facts {
+                    elevated: status.euid.map(|u| u == 0),
+                    ..Default::default()
+                },
                 cpu,
                 cpu_time: cpu_time_ms,
                 counters: ProcessCounters {
                     cpu_user_time: stat.utime.saturating_mul(1000) / self.clk_tck.max(1),
                     cpu_kernel_time: stat.stime.saturating_mul(1000) / self.clk_tck.max(1),
-                    peak_working_set: status.vm_peak.max(working_set),
+                    peak_working_set: status.vm_hwm.max(working_set),
                     virtual_size: stat.vsize_bytes,
-                    page_faults: stat.minflt.saturating_add(stat.majflt).min(u32::MAX as u64) as u32,
+                    page_faults: page_faults_u64.min(u32::MAX as u64) as u32,
                     io_read_total: io.rchar,
                     io_write_total: io.wchar,
                     ..Default::default()
@@ -489,8 +601,23 @@ impl ProcessSource for LinuxProcessSource {
                 app_window,
                 windows_process: kernel_proc || status.uid == Some(0),
                 windows_core: kernel_proc,
+                extra,
                 ..Default::default()
             });
+        }
+
+        if rows.iter().any(|r| r.extra.is_some()) {
+            let mut child_counts: HashMap<u32, u32> = HashMap::new();
+            for row in &rows {
+                if row.ppid != row.pid {
+                    *child_counts.entry(row.ppid).or_default() += 1;
+                }
+            }
+            for row in &mut rows {
+                if let Some(extra) = &mut row.extra {
+                    extra.children = child_counts.get(&row.pid).copied().unwrap_or(0);
+                }
+            }
         }
 
         self.prev = next_prev;
@@ -677,5 +804,29 @@ cancelled_write_bytes: 1024
         assert_eq!(io.write_bytes, 8192);
         assert_eq!(io.cancelled_write_bytes, 1024);
         assert_eq!(io.write_bytes.saturating_sub(io.cancelled_write_bytes), 7168);
+    }
+
+    #[test]
+    fn parses_proc_status_extra_fields() {
+        let status = "\
+Uid:\t1000\t0\t0\t0
+VmPeak:\t   20480 kB
+VmHWM:\t   10240 kB
+VmRSS:\t    8192 kB
+RssAnon:\t    4096 kB
+VmSwap:\t    1024 kB
+voluntary_ctxt_switches:\t150
+nonvoluntary_ctxt_switches:\t25
+";
+        let s = parse_proc_status(status);
+        assert_eq!(s.uid, Some(1000));
+        assert_eq!(s.euid, Some(0));
+        assert_eq!(s.vm_peak_vsize, 20_480 * 1024);
+        assert_eq!(s.vm_hwm, 10_240 * 1024);
+        assert_eq!(s.vm_rss, 8_192 * 1024);
+        assert_eq!(s.rss_anon, 4_096 * 1024);
+        assert_eq!(s.vm_swap, 1_024 * 1024);
+        assert_eq!(s.voluntary_ctxt_switches, 150);
+        assert_eq!(s.nonvoluntary_ctxt_switches, 25);
     }
 }
