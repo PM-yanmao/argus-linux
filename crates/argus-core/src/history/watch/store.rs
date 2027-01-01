@@ -70,7 +70,12 @@ fn open_with_share(opts: &mut OpenOptions, mode: u32, path: &Path) -> std::io::R
     }
     #[cfg(not(windows))]
     let _ = mode;
-    opts.open(path)
+    let file = opts.open(path)?;
+    #[cfg(target_os = "linux")]
+    if mode == 1 {
+        file.try_lock()?;
+    }
+    Ok(file)
 }
 
 pub const FILE_NAME: &str = "program-watch.v2.bin";
@@ -500,7 +505,7 @@ impl Store {
     pub(super) fn delete_saved_dir(dir: &Path) -> Result<(), WatchError> {
         let _guard = OPEN.lock().unwrap_or_else(|e| e.into_inner());
         for name in [UPGRADE_TMP_NAME, FILE_NAME, LEGACY_FILE_NAME] {
-            match std::fs::remove_file(dir.join(name)) {
+            match super::super::publication::remove_unlocked(&dir.join(name)) {
                 Ok(()) => {}
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                 Err(_) => return Err(WatchError::Storage),

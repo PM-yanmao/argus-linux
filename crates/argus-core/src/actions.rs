@@ -254,7 +254,7 @@ impl Priority {
 
 #[cfg(target_os = "linux")]
 impl Priority {
-    fn nice(self) -> i32 {
+    pub(crate) fn nice(self) -> i32 {
         match self {
             Priority::Idle => 19,
             Priority::BelowNormal => 10,

@@ -140,7 +140,7 @@ impl Desktop {
                 "DiskIcon",
                 label("processes.menu.ioPriority"),
                 Some(label("settings.rules.io")),
-                level_choices(&IO_PRIORITIES, rule.io_priority, &rule.id, |rule, to| {
+                level_choices(IO_PRIORITIES, rule.io_priority, &rule.id, |rule, to| {
                     rule.io_priority = to
                 }),
                 None,

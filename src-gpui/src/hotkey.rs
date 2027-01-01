@@ -14,9 +14,18 @@ use std::sync::{LazyLock, Mutex};
 
 use serde::{Deserialize, Serialize};
 
+#[cfg(windows)]
 mod input;
+#[cfg(windows)]
 pub(crate) use input::install_key_context;
 
+#[cfg(target_os = "linux")]
+pub(crate) fn recording_key(_: bool) -> Option<(&'static str, [bool; 4])> {
+    // The Linux recorder uses GPUI's key and modifier event directly.
+    None
+}
+
+#[cfg(windows)]
 pub(crate) fn recording_key(down: bool) -> Option<(&'static str, [bool; 4])> {
     let event = input::current(down)?;
     let key = TABLE.keys.iter().find(|key| key.vk == event.vk)?;
@@ -88,6 +97,7 @@ pub(crate) fn stored_form(mods: u32, code: &str) -> String {
 /// Maps the active keyboard layout's character back to RegisterHotKey's VK.
 /// The UI receives characters, so US punctuation tables would misrecord AZERTY
 /// digits, German OEM keys and Cyrillic letters.
+#[cfg(windows)]
 pub(crate) fn character_key(text: &str) -> Option<(String, bool)> {
     use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_SHIFT, VkKeyScanW};
     let mut chars = text.chars();
@@ -126,6 +136,25 @@ fn layout_key(mapped: i16) -> Option<(String, bool)> {
 }
 
 /// A printable VK label from the current layout; stored accelerator codes stay stable.
+#[cfg(target_os = "linux")]
+pub(crate) fn character_key(text: &str) -> Option<(String, bool)> {
+    let [b] = text.as_bytes() else { return None };
+    if b.is_ascii_alphanumeric() {
+        layout_key(b.to_ascii_uppercase() as i16)
+    } else {
+        None
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn character_label(code: &str) -> Option<String> {
+    let k = key_by_code(code)?;
+    matches!(k.group.as_str(), "letter" | "digit")
+        .then(|| mapped_label(k.vk.into()))
+        .flatten()
+}
+
+#[cfg(windows)]
 pub(crate) fn character_label(code: &str) -> Option<String> {
     use windows::Win32::UI::Input::KeyboardAndMouse::{MAPVK_VK_TO_CHAR, MapVirtualKeyW};
     let key = TABLE.keys.iter().find(|key| key.code == code)?;

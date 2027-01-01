@@ -171,7 +171,7 @@ pub fn clear(dir: &Path) -> io::Result<()> {
     for entry in entries {
         let entry = entry?;
         if owned_day(&entry.file_name()).is_some() {
-            fs::remove_file(entry.path())?;
+            publication::remove_unlocked(&entry.path())?;
         }
     }
     Ok(())
@@ -312,7 +312,14 @@ pub(super) fn open_writable(path: &Path) -> io::Result<File> {
         // One writer per file. Readers remain available throughout recording.
         opts.share_mode(1);
     }
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW);
+    }
     let file = opts.open(path)?;
+    #[cfg(target_os = "linux")]
+    file.try_lock()?;
     #[cfg(test)]
     let file = File::Disk(file);
     Ok(file)
@@ -330,7 +337,14 @@ pub(super) fn open_writable_create_new(path: &Path) -> io::Result<File> {
         use std::os::windows::fs::OpenOptionsExt;
         opts.share_mode(1);
     }
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW);
+    }
     let file = opts.open(path)?;
+    #[cfg(target_os = "linux")]
+    file.try_lock()?;
     #[cfg(test)]
     let file = File::Disk(file);
     Ok(file)

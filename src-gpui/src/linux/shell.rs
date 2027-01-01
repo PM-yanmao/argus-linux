@@ -10,10 +10,10 @@ use crate::sampler::WindowState;
 use crate::settings::{Settings, TaskbarMonitor, TaskbarPlace, Theme, Thresholds, ValueFormat};
 use argus_core::Snapshot;
 
+pub(crate) use crate::tray_anchor::Anchor;
 pub(crate) use argus_view_logic::taskbar_layout::{
     Group as TaskbarGroup, Look as TaskbarLook, Target as TaskbarTarget,
 };
-pub(crate) use crate::tray_anchor::Anchor;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct WindowHandle(pub(crate) isize);
@@ -56,6 +56,7 @@ pub(crate) struct TaskbarPreview {
 
 pub(crate) mod desk {
     use super::*;
+    static RECT: std::sync::Mutex<Option<[i32; 4]>> = std::sync::Mutex::new(None);
 
     #[derive(Clone, Debug, Default)]
     pub(crate) struct Spot {
@@ -64,7 +65,11 @@ pub(crate) mod desk {
     }
 
     pub(crate) fn apply(_host: &Host, _enabled: bool) {}
-    pub(crate) fn set_shown(_shown: bool) {}
+    pub(crate) fn set_shown(shown: bool) {
+        if !shown {
+            *RECT.lock().unwrap() = None;
+        }
+    }
     pub(crate) fn hovered() -> Option<(String, Anchor)> {
         None
     }
@@ -72,7 +77,7 @@ pub(crate) mod desk {
         None
     }
     pub(crate) fn monitor_rect() -> Option<[i32; 4]> {
-        None
+        *RECT.lock().unwrap()
     }
     pub(crate) fn set_look(_look: &crate::settings::DesktopMonitor) {}
     pub(crate) fn update_readings(_snapshot: &Snapshot) {}
@@ -85,6 +90,17 @@ pub(crate) mod desk {
         _w: i32,
         _h: i32,
     ) {
+        *RECT.lock().unwrap() = Some([_x, _y, _x.saturating_add(_w), _y.saturating_add(_h)]);
+        if let Ok(w) = u32::try_from(_hwnd.0)
+            && w > 0
+            && let Ok((c, _)) = x11rb::connect(None)
+        {
+            use x11rb::protocol::xproto::{ConfigureWindowAux, ConnectionExt};
+            if let Ok(cookie) = c.configure_window(w, &ConfigureWindowAux::new().x(_x).y(_y)) {
+                let _ = cookie.check();
+            }
+            let _ = crate::activation::keep_on_top(_hwnd.0, _settings.topmost);
+        }
     }
     pub(crate) fn lost_size(
         _client: Option<[i32; 4]>,
@@ -97,32 +113,42 @@ pub(crate) mod desk {
         None
     }
     pub(crate) fn client_size(_width: f32, _height: f32, _scale: f32) -> (i32, i32) {
-        (0, 0)
+        (
+            (_width * _scale).round() as i32,
+            (_height * _scale).round() as i32,
+        )
     }
-    pub(crate) fn install(_window: &gpui_kit::Window) -> (WindowHandle, smol::channel::Receiver<()>) {
+    pub(crate) fn install(
+        _window: &gpui_kit::Window,
+    ) -> (WindowHandle, smol::channel::Receiver<()>) {
         let (_tx, rx) = smol::channel::bounded(1);
-        (WindowHandle(0), rx)
+        (super::hwnd_of(_window), rx)
     }
     pub(crate) fn set_framed(_hwnd: WindowHandle, _solid: bool) {}
     pub(crate) fn reposition(_hwnd: WindowHandle, _pos: Option<[i32; 2]>) -> bool {
         false
     }
     pub(crate) fn position(_hwnd: WindowHandle) -> (i32, i32) {
-        (0, 0)
+        if let Ok(w) = u32::try_from(_hwnd.0)
+            && let Ok((c, n)) = x11rb::connect(None)
+        {
+            use x11rb::{connection::Connection, protocol::xproto::ConnectionExt};
+            if let Ok(cookie) = c.translate_coordinates(w, c.setup().roots[n].root, 0, 0)
+                && let Ok(r) = cookie.reply()
+            {
+                return (r.dst_x.into(), r.dst_y.into());
+            }
+        }
+        monitor_rect().map_or((0, 0), |r| (r[0], r[1]))
     }
     pub(crate) fn stretched(_left: i32, _y: i32, _w: i32, _h: i32) -> (i32, i32) {
-        (0, 0)
+        (_left, _y)
     }
     pub(crate) fn resized(_x: i32, _y: i32, _before: i32, _after: i32, _h: i32) -> (i32, i32) {
-        (0, 0)
+        (_x, _y)
     }
-    pub(crate) fn origin(
-        _pos: Option<[i32; 2]>,
-        _w: i32,
-        _h: i32,
-        _margin: i32,
-    ) -> (i32, i32) {
-        (0, 0)
+    pub(crate) fn origin(_pos: Option<[i32; 2]>, _w: i32, _h: i32, _margin: i32) -> (i32, i32) {
+        _pos.map_or((_margin, _margin), |[x, y]| (x, y))
     }
     pub(crate) fn work_width(_at: Option<(i32, i32)>) -> i32 {
         1920
@@ -192,59 +218,22 @@ pub(crate) mod flyout {
     }
 }
 
-pub(crate) mod hotkey {
-    use crate::hotkey::HotkeyError;
-    use crate::native_runtime::Host;
-
-    #[derive(Debug)]
-    pub(crate) struct HotkeyChange {
-        pub unsaved: argus_app::settings::Unsaved,
-        pub finish: HotkeyFinish,
-    }
-
-    #[derive(Clone, Debug, Default)]
-    pub(crate) struct HotkeyFinish;
-
-    impl HotkeyFinish {
-        pub(crate) fn run(
-            self,
-            _app: &Host,
-            _saved: std::io::Result<()>,
-        ) -> (Result<(), HotkeyError>, Option<argus_app::settings::Unsaved>) {
-            (Ok(()), None)
-        }
-    }
-
-    pub(crate) fn init(_host: &Host, _native: &crate::native_runtime::NativeWindow) {}
-    pub(crate) fn apply(_host: &Host) {}
-    pub(crate) fn shutdown() {}
-    pub(crate) fn error(_host: &Host) -> Option<HotkeyError> {
-        None
-    }
-    pub(crate) fn set(_host: &Host, shortcut: &str) -> Result<HotkeyChange, HotkeyError> {
-        Err(HotkeyError::Invalid {
-            shortcut: shortcut.to_owned(),
-            issue: crate::hotkey::Issue::Empty,
-        })
-    }
-    pub(crate) fn set_enabled(_host: &Host, _enabled: bool) -> Result<HotkeyChange, HotkeyError> {
-        Err(HotkeyError::Invalid {
-            shortcut: String::new(),
-            issue: crate::hotkey::Issue::Empty,
-        })
-    }
-    pub(crate) fn suspend(_host: &Host) {}
-    pub(crate) fn resume(_host: &Host) {}
-    pub(crate) fn resume_if_suspended(_host: &Host) {}
-    pub(crate) fn retry_failed(_host: &Host) {}
-}
+#[path = "../shell/hotkey.rs"]
+pub(crate) mod hotkey;
 
 pub(crate) mod taskbar {
+    static ENABLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    pub(super) fn enable(on: bool) {
+        ENABLED.store(on, std::sync::atomic::Ordering::Release);
+        if !on {
+            super::tray::chart(&[]);
+        }
+    }
     pub(crate) fn supported() -> bool {
-        false
+        std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_some()
     }
     pub(crate) fn on() -> bool {
-        false
+        ENABLED.load(std::sync::atomic::Ordering::Acquire)
     }
     pub(crate) fn reach() -> Option<[i32; 4]> {
         None
@@ -270,7 +259,7 @@ pub(crate) fn dark(theme: Theme) -> bool {
 pub(crate) fn dark_frame(_hwnd: isize, _dark: bool) {}
 
 pub(crate) fn animations_enabled() -> bool {
-    true
+    crate::platform::system_motion()
 }
 
 pub(crate) fn apply_theme(_host: &Host, _theme: Theme) {}
@@ -282,13 +271,18 @@ pub(crate) fn apply_language(host: &Host) {
 
 pub(crate) fn apply_thresholds(_thresholds: &Thresholds) {}
 
-pub(crate) fn apply_tray(_settings: &Settings) {}
+pub(crate) fn apply_tray(settings: &Settings) {
+    tray::visibility_changed(settings.tray_visible);
+}
 
-pub(crate) fn apply_taskbar_monitor(_host: &Host, _cfg: &TaskbarMonitor) {}
+pub(crate) fn apply_taskbar_monitor(_host: &Host, cfg: &TaskbarMonitor) {
+    taskbar::enable(cfg.enabled);
+}
 
 pub(crate) fn build_tray(host: &Host) -> anyhow::Result<()> {
     if std::env::var_os("GPUI_HEADLESS").is_none() {
         tray::start(host);
+        taskbar::enable(host.settings().get().taskbar_monitor.enabled);
     }
     Ok(())
 }
@@ -301,32 +295,70 @@ pub(crate) fn set_tray_update(_host: &Host, _version: Option<&str>) {}
 
 pub(crate) fn notify_update(_title: &str, _body: &str) {}
 
-pub(crate) fn set_taskbar_readings(_groups: Vec<TaskbarGroup>, _format: ValueFormat) {}
+pub(crate) fn set_taskbar_readings(groups: Vec<TaskbarGroup>, _format: ValueFormat) {
+    if taskbar::on() {
+        tray::chart(&groups);
+    }
+}
 
-pub(crate) fn show_main(_host: &Host) {}
+pub(crate) fn show_main(host: &Host) {
+    host.emit(HostEvent::Restored(crate::native_runtime::RestoredInfo {
+        from: "tray".into(),
+        ..Default::default()
+    }));
+}
 
-pub(crate) fn show_main_at_page(_host: &Host) {}
+pub(crate) fn show_main_at_page(host: &Host) {
+    show_main(host);
+}
 
 pub(crate) fn show_task_manager(_host: &Host, _fade: bool) {}
 
-pub(crate) fn hide_main(_host: &Host) {}
+pub(crate) fn hide_main(host: &Host) {
+    host.emit(HostEvent::MinimizeMain);
+}
 
-pub(crate) fn started_hidden(_task_manager_start: bool) {}
+pub(crate) fn started_hidden(_task_manager_start: bool) {
+    TRAY_HIDDEN.store(true, std::sync::atomic::Ordering::Release);
+}
 
 pub(crate) fn follow_visibility(_native: &crate::native_runtime::NativeWindow) {}
 
 pub(crate) fn resync_visibility() {}
 
+static PRESENTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+static TRAY_HIDDEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn presented(value: bool) {
+    if value {
+        TRAY_HIDDEN.store(false, std::sync::atomic::Ordering::Release);
+    }
+    PRESENTED.store(value, std::sync::atomic::Ordering::Release);
+}
+
 pub(crate) fn sampling_state(_hwnd: isize) -> WindowState {
-    WindowState::Shown
+    if TRAY_HIDDEN.load(std::sync::atomic::Ordering::Acquire) {
+        WindowState::Hidden
+    } else if PRESENTED.load(std::sync::atomic::Ordering::Acquire) {
+        WindowState::Shown
+    } else {
+        WindowState::Minimized
+    }
 }
 
 pub(crate) fn shutdown(_host: &Host) {
     tray::stop();
 }
 
-pub(crate) fn hwnd_of(_window: &gpui_kit::Window) -> WindowHandle {
-    WindowHandle(1)
+pub(crate) fn hwnd_of(window: &gpui_kit::Window) -> WindowHandle {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    WindowHandle(
+        match HasWindowHandle::window_handle(window).map(|h| h.as_raw()) {
+            Ok(RawWindowHandle::Xcb(h)) => h.window.get() as isize,
+            Ok(RawWindowHandle::Xlib(h)) => h.window as isize,
+            _ => -1,
+        },
+    )
 }
 
 pub(crate) fn ignores_pointer() -> bool {
@@ -357,7 +389,9 @@ pub(crate) fn flyout_open() -> bool {
     false
 }
 
-pub(crate) fn set_desktop_monitor_shown(_shown: bool) {}
+pub(crate) fn set_desktop_monitor_shown(shown: bool) {
+    desk::set_shown(shown);
+}
 
 pub(crate) fn desk_hovered() -> Option<(String, Anchor)> {
     None
@@ -368,7 +402,7 @@ pub(crate) fn desk_spot(_reading: &str) -> Option<Anchor> {
 }
 
 pub(crate) fn desk_monitor_rect() -> Option<[i32; 4]> {
-    None
+    desk::monitor_rect()
 }
 
 pub(crate) fn taskbar_window_count() -> usize {

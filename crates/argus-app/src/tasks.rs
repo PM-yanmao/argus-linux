@@ -14,13 +14,17 @@ pub use options::{SecretString, TaskIdentity, TaskOptions, requires_danger_warni
 pub use tokens::wide;
 #[cfg(windows)]
 pub use uac_pipe::launch_with;
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+pub use linux::{launch, launch_installed, launch_with};
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn launch_with(_owner: usize, _options: TaskOptions) -> Result<(), TaskError> {
     Err(TaskError::code("unsupported", 50))
 }
 use serde::{Deserialize, Serialize};
 
-#[cfg(any(windows, test))]
+#[cfg(any(windows, test, target_os = "linux"))]
 const MAX_COMMAND: usize = 8192;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -74,7 +78,7 @@ impl TaskError {
     }
 }
 
-#[cfg(any(windows, test))]
+#[cfg(any(windows, test, target_os = "linux"))]
 fn valid(command: &str) -> bool {
     !command.trim().is_empty()
         && !command.contains(['\0', '\r', '\n'])
@@ -142,12 +146,12 @@ fn split_command(
     Ok((file, command[end..].trim_start()))
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn launch_installed(_command: String) -> Result<(), TaskError> {
     Err(TaskError::code("unsupported", 50))
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn launch(_owner: usize, _command: String, _elevated: bool) -> Result<(), TaskError> {
     Err(TaskError::code("unsupported", 50))
 }

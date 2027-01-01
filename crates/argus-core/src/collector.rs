@@ -58,6 +58,9 @@ pub trait ProcessSource {
     fn sample(&mut self, logical_cpus: u32, precise_idle_fraction: Option<f64>) -> Vec<ProcessRow>;
     fn cycle_usage(&self) -> Option<&CycleUsage>;
     fn taskbar_windows(&self) -> Vec<TaskbarWindow>;
+    fn process_network_available(&self) -> bool {
+        false
+    }
     fn window_scan(&self) -> crate::app_windows::WindowScan {
         crate::app_windows::WindowScan {
             taskbar: self.taskbar_windows(),
@@ -283,13 +286,17 @@ impl Collector {
     }
 
     pub fn enable_process_network(&mut self, _session_name: &str) -> bool {
-        false
+        self.processes.process_network_available()
     }
 
     pub fn defer_process_network(&mut self, _name: &str, _elevated: bool, _ownership: fn(bool)) {}
 
     pub fn poll_process_network(&mut self) -> LocalNetworkState {
-        LocalNetworkState::Unknown
+        if self.processes.process_network_available() {
+            LocalNetworkState::Running
+        } else {
+            LocalNetworkState::Unknown
+        }
     }
 }
 
@@ -721,7 +728,11 @@ where
             (visible, self.network.state)
         };
         #[cfg(not(windows))]
-        let (process_network, local_network) = (false, LocalNetworkState::Unknown);
+        let (process_network, local_network) = if self.processes.process_network_available() {
+            (true, LocalNetworkState::Running)
+        } else {
+            (false, LocalNetworkState::Unknown)
+        };
 
         let sessions = self.system.sessions();
 
@@ -968,10 +979,10 @@ where
                 } else {
                     None
                 };
-                // Linux pmon SM samples cover a different interval and can overlap.
-                // Never replace a direct device reading with their sum.
+                // Linux card samples already account for shared clients and independent
+                // driver intervals. Summing PID rows again can inflate even a valid zero.
                 #[cfg(target_os = "linux")]
-                if matches!(hardware.gpus[i].util_source, crate::hardware::GpuUtilSource::Nvml) {
+                if hardware.gpus[i].util_source != crate::hardware::GpuUtilSource::Windows {
                     continue;
                 }
                 hardware.gpus[i].include_process_engine(engine, util);

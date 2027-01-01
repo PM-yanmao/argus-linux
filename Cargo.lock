@@ -221,6 +221,7 @@ dependencies = [
  "windows 0.101.0",
  "windows-core 0.101.0",
  "windows-sys 0.61.2",
+ "x11rb",
  "zbus 5.19.2",
 ]
 
@@ -233,10 +234,12 @@ dependencies = [
  "argus-fuzz",
  "argus-plugin",
  "argus-service",
+ "libc",
  "log",
  "serde",
  "serde_json",
  "sha2",
+ "shlex",
  "time",
  "windows 0.101.0",
  "zeroize",
@@ -254,7 +257,10 @@ dependencies = [
  "png",
  "serde",
  "serde_json",
+ "wayland-client",
+ "wayland-protocols-plasma",
  "windows 0.101.0",
+ "x11rb",
 ]
 
 [[package]]

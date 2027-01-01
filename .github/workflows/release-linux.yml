@@ -35,6 +35,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential \
+            iproute2 \
+            systemd \
             pkg-config \
             libssl-dev \
             libwayland-dev \
@@ -256,12 +258,13 @@ jobs:
           Choose amd64/x86_64 for Intel and AMD PCs, or arm64/aarch64 for 64-bit ARM Linux.
           ARM64 packages are built and tested on native CI runners. Physical ARM desktop and GPU testing is pending.
 
-          ### v0.10.1-linux.6
+          ### v0.10.1-linux.7
 
-          - 通过 DRM `fdinfo` 聚合计算 Intel `i915` GPU 的 3D / Copy / Video 引擎利用率。 / Aggregate Intel `i915` GPU 3D, Copy, and Video utilization from DRM `fdinfo`.
-          - 跳过处于 `runtime-suspended` 状态的休眠 GPU 采样（避免唤醒独显），并缓存 `systemd` 服务与 unit file 查询（致谢 [mevinuu08/argus-linux](https://github.com/mevinuu08/argus-linux/tree/linux)）。 / Skip runtime-suspended GPUs during sampling and cache `systemd` service queries (inspired by [mevinuu08/argus-linux](https://github.com/mevinuu08/argus-linux/tree/linux)).
-          - 统一应用内版本号显示为 `0.10.1-linux.6`（稳定版构建标识），并与打包版本同步校验。 / Embed `0.10.1-linux.6` (`Stable`) consistently in the app UI, logs, and `--argus-build-info`.
-          - 同时包含 LPCAMM2 SPD 识别修复（固件显示 `OUT OF SPEC`）与非官方 Linux 移植说明。 / Also includes LPCAMM2 SPD recognition fix and unofficial Linux port attribution updates.
+          - 支持关闭到托盘、从托盘恢复和自定义关闭行为。 / Keep Argus in the tray on close, restore it, or choose to quit.
+          - KDE Wayland 支持原生窗口管理、置顶和窗口选取。 / Manage windows, keep Argus above other windows and select a window on KDE Wayland.
+          - systemd 支持延迟启动和带备份的本地服务删除。 / Schedule startup about 120 seconds after boot and back up stopped local services before removal. Other activation sources can still start services earlier.
+          - 新增进程 TCP 速率、软件包版本、任务启动和进程规则。 / View per-process TCP rates and package versions, launch tasks and apply process rules.
+          - 完善 Intel GPU、电池、内存诊断和历史记录。SPD 标注的是时序下限。 / Improve Intel GPU and battery reporting, memory diagnostics and history. SPD timings show minimum times, not live controller settings.
           - [Linux 问题反馈 / Report an issue](https://github.com/PM-yanmao/argus-linux/issues) · [上游讨论 / Discussion #611](https://github.com/Ray-lea/Argus/discussions/611)
           - 提供 x86_64 与 ARM64 的 DEB、RPM、AppImage。ARM64 已通过原生 CI 测试，尚未验证实体桌面。
 

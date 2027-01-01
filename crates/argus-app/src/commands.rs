@@ -225,7 +225,9 @@ pub fn sign_out_user(
 ) -> Result<(), AppActionError> {
     #[cfg(windows)]
     let raw = argus_core::sessions::sign_out(&user, &domain, &sessions);
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    let raw = argus_core::linux::system::sign_out(&user,&domain,&sessions);
+    #[cfg(not(any(windows,target_os = "linux")))]
     let raw = {
         let _ = (user, domain, sessions);
         unsupported()
@@ -798,7 +800,9 @@ pub fn control_process_window(
     }
     #[cfg(windows)]
     let raw = app_windows::control(pid, ProcessBirthMs::from_raw(create_time), window, action);
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    let raw = argus_core::linux::windows::control(pid, argus_core::ProcessBirthMs(create_time), window, action);
+    #[cfg(not(any(windows,target_os = "linux")))]
     let raw = {
         let _ = (pid, create_time, window);
         unsupported()
@@ -1663,11 +1667,11 @@ pub fn delete_service(
                 Some(())
             },
             || {
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "linux"))]
                 {
                     services.delete(&name)
                 }
-                #[cfg(not(windows))]
+                #[cfg(not(any(windows, target_os = "linux")))]
                 {
                     let _ = (services, &name);
                     unsupported()
@@ -1805,11 +1809,11 @@ pub fn close_connection(
         },
         done,
         || {
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             {
                 connections::close_tcp(&local_address, local_port, &remote_address, remote_port)
             }
-            #[cfg(not(windows))]
+            #[cfg(not(any(windows, target_os = "linux")))]
             {
                 let _ = (&local_address, local_port, &remote_address, remote_port);
                 unsupported()

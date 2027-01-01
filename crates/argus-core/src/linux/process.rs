@@ -173,7 +173,7 @@ fn page_size() -> u64 {
     if v > 0 { v as u64 } else { 4096 }
 }
 
-fn load_passwd_users() -> HashMap<u32, Arc<str>> {
+pub(super) fn load_passwd_users() -> HashMap<u32, Arc<str>> {
     let mut map = HashMap::new();
     if let Ok(text) = fs::read_to_string("/etc/passwd") {
         for line in text.lines() {
@@ -246,6 +246,7 @@ pub struct LinuxProcessSource {
     last_sample_at: Option<Instant>,
     extra: ExtraCounters,
     background: bool,
+    tcp: super::tcp::Sampler,
 }
 
 impl LinuxProcessSource {
@@ -265,6 +266,7 @@ impl LinuxProcessSource {
             last_sample_at: None,
             extra: ExtraCounters::default(),
             background: false,
+            tcp: Default::default(),
         }
     }
 
@@ -470,7 +472,7 @@ impl ProcessSource for LinuxProcessSource {
                 disk_write,
                 threads: stat.num_threads,
                 handles,
-                session_id: 1,
+                session_id: super::system::session_for(pid, status.uid),
                 base_priority,
                 io_priority: if self.background {
                     None
@@ -490,6 +492,7 @@ impl ProcessSource for LinuxProcessSource {
         self.app_cache = next_app_cache;
         self.prev_total_ticks = total_now;
         self.last_sample_at = Some(started);
+        self.tcp.update(&mut rows);
         rows
     }
 
@@ -497,12 +500,16 @@ impl ProcessSource for LinuxProcessSource {
         None
     }
 
+    fn process_network_available(&self) -> bool {
+        self.tcp.available()
+    }
+
     fn taskbar_windows(&self) -> Vec<TaskbarWindow> {
-        Vec::new()
+        super::windows::scan().taskbar
     }
 
     fn window_scan(&self) -> WindowScan {
-        WindowScan::default()
+        super::windows::scan()
     }
 
     fn instance(&self, pid: u32) -> Option<(NtBirthTicks, bool, Instant)> {

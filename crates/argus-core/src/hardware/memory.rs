@@ -95,6 +95,9 @@ pub struct MemoryTemperature {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct MemorySensors {
+    #[cfg(target_os = "linux")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub spd: Vec<crate::linux::spd::Profile>,
     pub timings: Vec<MemoryTiming>,
     pub temperatures: Vec<MemoryTemperature>,
     pub timing_state: super::SensorState,
@@ -410,7 +413,8 @@ mod tests {
     #[test]
     fn memory_form_and_technology_are_independent_and_skip_empty_slots() {
         for (form, technology, expected_form, expected_kind) in [
-            (0x11, 0x23, Some("CAMM"), Some("LPDDR5")),
+            (0x11, 0x23, Some("LPCAMM2"), Some("LPDDR5")),
+            (0x11, 0x22, Some("CAMM"), Some("DDR5")),
             (0x12, 0x22, Some("CUDIMM"), Some("DDR5")),
             (0x13, 0x22, Some("CSODIMM"), Some("DDR5")),
             (0x09, 0x25, Some("DIMM"), Some("MRDIMM")),

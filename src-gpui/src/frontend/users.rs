@@ -45,13 +45,6 @@ impl Desktop {
     /// Manager does: Control Panel's User Accounts, and signing the user out
     /// (asked about first). Nothing for the system's group.
     pub(in crate::frontend) fn user_menu(&self, row: &Row) -> Vec<MenuItem> {
-        #[cfg(target_os = "linux")]
-        {
-            let _ = row;
-            return Vec::new();
-        }
-        #[cfg(not(target_os = "linux"))]
-        {
         let Some(heading) = row.user.filter(|heading| !heading.system) else {
             return Vec::new();
         };
@@ -72,7 +65,8 @@ impl Desktop {
         };
         // Windows lets a user end their own session; another user's takes
         // administrator rights, which only an elevated Argus has.
-        let allowed = heading.current || self.held.info.elevated;
+        let allowed = (heading.current || self.held.info.elevated)
+            && !(cfg!(target_os="linux") && account.id==u32::MAX);
         let mut sign_out = MenuItem::new(
             label("processes.user.signOut.action"),
             FrontendAction::Dialog(
@@ -104,7 +98,6 @@ impl Desktop {
             .icon("AccountsIcon"),
             sign_out,
         ]
-        }
     }
 
     /// Signs the user of a confirmed `signOut` dialog out. A fixture never

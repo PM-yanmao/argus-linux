@@ -33,13 +33,15 @@
 - **全面硬件遥测**：
   - **CPU**：各逻辑核心负载与频率、拓扑分类、封装与分核温度（`coretemp` / `k10temp` / `zenpower*` / `cpu_thermal`）、RAPL 与 hwmon 功耗。
   - **GPU**：
-    - **Intel**（`xe` / `i915`）：GT 利用率、频率、共享显存、RAPL 核显功耗及 `/proc/<pid>/fdinfo` 进程级归因。
+    - **Intel**（`xe` / `i915`）：按引擎统计的利用率、频率、共享显存、RAPL 核显功耗及 `/proc/<pid>/fdinfo` 进程级归因。
     - **AMD**（`amdgpu`）：`3D` / `Compute` / `Copy` / `Video` 4 引擎、`pp_dpm_sclk` / `pp_dpm_mclk` 频率、`edge` / `junction` / `mem` 温度、PWM 风扇转速及 `fdinfo` 归因。
     - **NVIDIA 专有驱动**：通过 NVML 读取整卡利用率、视频编码和解码负载、显存活动率、温度与功耗。NVML 不可用时尝试 `nvidia-smi`，进程级数据来自 `nvidia-smi pmon`。
   - **NPU**：支持 Intel（`intel_vpu`）与 AMD（`amdxdna`）加速器的利用率、频率、显存占用、驱动版本与电源状态。
   - **内存 / 磁盘 / 网卡**：SMBIOS / udev DMI / SPD5118 内存识别、`zram` 压缩内存与内核 Slab；NVMe/SATA 读写速率与温度；`pci.ids` 硬件型号与子系统识别、`getifaddrs` IPv4/IPv6 与 `iw` Wi-Fi 链路速率。
 - **系统服务、启动项、连接与历史**：
   - `systemd` 服务管理（非 root 时自动通过 `pkexec` 弹窗授权）。
+  - 延迟启动会从下次开机起通过 systemd 计时器在开机约 120 秒后请求启动。依赖、套接字等仍可提前触发服务。改回自动或手动会移除 Argus 创建的计时器。
+  - 删除仅适用于已停止的本地独立服务。原文件会备份到 `/etc/systemd/system/.<服务文件名>.argus-backup`。恢复时将备份改回原文件名，执行 `systemctl daemon-reload` 并按需重新启用。请用包管理器卸载发行版服务。
   - XDG 自启动项管理（`~/.config/autostart` 与 `/etc/xdg/autostart`）。
   - 网络连接与端口查询（`/proc/net/*` 关联 PID）、文件占用排查（`/proc/<pid>/{fd,cwd}`）。
   - 30 天本地历史记录回溯与图表分析。
@@ -101,6 +103,12 @@ chmod +x ./Argus-Linux-*-"$(uname -m)".AppImage
 | NVIDIA GeForce RTX 5060 Ti（Blackwell，驱动 `620.85.02`） | 已核对 NVML 和 `nvidia-smi` 数据源，混合负载及多卡欢迎反馈 |
 | AMD 核显/独显（`amdgpu`）/ AMD NPU（`amdxdna`） | ⚠️ 已按内核接口实现，尚未真机测试，欢迎提交反馈 |
 | GNOME / X11 桌面环境 | ⚠️ 已支持基础运行，无边框窗口与阴影细节欢迎实测反馈 |
+
+### Linux GPU 使用率
+
+- Intel Xe 和 i915 默认汇总当前用户可读的 DRM 客户端。按 PCI 地址和客户端 ID 去重，按引擎分别计算周期或时间增量，取最忙引擎作为总使用率。首次读数需要两个样本。其他用户和短生命周期进程可能漏计。GT 非空闲时间仅作电源状态参考。
+- AMD 优先使用驱动的 `gpu_busy_percent`，各引擎使用 `fdinfo`，视频优先使用驱动视频计数器。NVIDIA 默认使用 NVML 或 `nvidia-smi`，两者均无需开启诊断模式。
+- 启动时设置 `ARGUS_GPU_MONITOR=global` 可在终端查看各卡数据来源变化，并在支持的单 tile Xe 上尝试最多 60 秒的全局 PMU 诊断。该模式可能阻止 GPU 深度休眠。权限不足、计数器不可用或到期时自动回到可读客户端统计。程序不会请求提权。各厂商统计范围不同，百分比不能直接横向比较。
 
 ### 怎么读 NVIDIA 图表
 

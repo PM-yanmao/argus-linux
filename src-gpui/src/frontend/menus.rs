@@ -830,6 +830,8 @@ impl Desktop {
             }));
         self.subscriptions
             .push(cx.observe_window_bounds(window, |this, window, cx| {
+                #[cfg(target_os="linux")]
+                crate::window_state::record(window.window_bounds());
                 if this
                     .overlay
                     .popup
@@ -2204,17 +2206,19 @@ impl Desktop {
         #[cfg(target_os = "linux")]
         for (start_key, start_type) in [
             ("auto", StartType::Auto),
+            ("autoDelayed", StartType::AutoDelayed),
+            ("manual", StartType::Manual),
             ("disabled", StartType::Disabled),
         ] {
+            let mut mode = label(&format!("services.startType.{start_key}"));
+            if start_type == StartType::AutoDelayed {
+                mode.push_str(" (+120 s)");
+            }
             items.push(
                 MenuItem::new(
                     argus_core::i18n::format(
                         "services.menu.startType",
-                        &[(
-                            "type",
-                            &label(&format!("services.startType.{start_key}"))
-                                as &dyn std::fmt::Display,
-                        )],
+                        &[("type", &mode as &dyn std::fmt::Display)],
                     ),
                     FrontendAction::Invoke(crate::app_command::UiCommand::SetServiceStartType {
                         name: name.to_owned(),
@@ -2250,10 +2254,8 @@ impl Desktop {
                 FrontendAction::Copy(name.into(), "services.copied.name"),
             )
             .icon("CopyIcon"),
-            #[cfg(not(target_os = "linux"))]
             MenuItem::separator(),
             // Asks first. Argus's own service goes with its uninstall.
-            #[cfg(not(target_os = "linux"))]
             MenuItem::new(
                 label("common.delete"),
                 FrontendAction::Dialog(
@@ -2268,7 +2270,12 @@ impl Desktop {
             )
             .icon("TrashIcon")
             .danger()
-            .disabled(argus_service::is_own_service(name)),
+            .disabled({
+                #[cfg(target_os = "linux")]
+                {state!="stopped" || !argus_core::linux::services::can_delete(name)}
+                #[cfg(not(target_os = "linux"))]
+                {argus_service::is_own_service(name)}
+            }),
             MenuItem::separator(),
         ]);
         items
@@ -2322,13 +2329,11 @@ impl Desktop {
             Some(port) => format!("{address}:{port}"),
             None => address.to_owned(),
         };
-        #[cfg(not(target_os = "linux"))]
         let closable = conn.protocol == "tcp" && !v6 && conn.state == Some("established");
         let remote = conn.remote_address.as_deref();
         vec![
             reveal,
             end,
-            #[cfg(not(target_os = "linux"))]
             MenuItem::new(
                 label("connections.menu.close"),
                 FrontendAction::Invoke(crate::app_command::UiCommand::CloseConnection {
@@ -2415,7 +2420,10 @@ impl Desktop {
     }
 }
 /// The I/O priorities a user can set; Windows keeps high and critical.
+#[cfg(not(target_os="linux"))]
 const IO_PRIORITIES: [&str; 3] = ["veryLow", "low", "normal"];
+#[cfg(target_os="linux")]
+const IO_PRIORITIES: [&str; 5] = ["veryLow", "low", "normal","high","critical"];
 const MEMORY_PRIORITIES: [&str; 5] = ["veryLow", "low", "medium", "belowNormal", "normal"];
 
 /// The text value `value_of` gives that every member shares; None when they differ or one lacks it.

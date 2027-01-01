@@ -6,7 +6,6 @@ use std::path::Path;
 
 use crate::details::{Architecture, PriorityClass, ProcessDetails};
 use crate::identity::ProcessBirthMs;
-use crate::meta::VersionInfo;
 
 fn format_cmdline(bytes: &[u8]) -> Option<String> {
     if bytes.is_empty() {
@@ -44,7 +43,9 @@ fn lookup_username(uid: u32) -> Option<String> {
 fn parse_status_uids(text: &str) -> Option<(u32, u32)> {
     for line in text.lines() {
         if let Some(rest) = line.strip_prefix("Uid:") {
-            let mut it = rest.split_whitespace().filter_map(|s| s.parse::<u32>().ok());
+            let mut it = rest
+                .split_whitespace()
+                .filter_map(|s| s.parse::<u32>().ok());
             let ruid = it.next()?;
             let euid = it.next().unwrap_or(ruid);
             return Some((ruid, euid));
@@ -97,14 +98,34 @@ pub fn query(pid: u32, path: Option<&str>) -> ProcessDetails {
     query_instance(pid, ProcessBirthMs::PENDING, path)
 }
 
-pub fn query_instance(
-    pid: u32,
-    _create_time: ProcessBirthMs,
-    path: Option<&str>,
-) -> ProcessDetails {
+#[test]
+fn stale_instance_hides_process_details() {
+    let info = query_instance(std::process::id(), ProcessBirthMs(1), None);
+    assert!(!info.accessible && info.command_line.is_none() && info.version.file_version.is_none());
+}
+
+pub fn query_instance(pid: u32, create_time: ProcessBirthMs, path: Option<&str>) -> ProcessDetails {
     let dir = format!("/proc/{pid}");
     let stat_text = fs::read_to_string(format!("{dir}/stat")).ok();
     let accessible = stat_text.is_some();
+    if create_time.0 > 0 {
+        let actual = stat_text
+            .as_deref()
+            .and_then(super::process::parse_proc_pid_stat)
+            .map(|stat| {
+                super::process::birth_ms_from_ticks(
+                    super::system::read_boot_time_secs(),
+                    stat.starttime_ticks,
+                    super::process::clk_tck(),
+                )
+            });
+        if actual != Some(create_time) {
+            return ProcessDetails {
+                pid,
+                ..Default::default()
+            };
+        }
+    }
 
     let command_line = fs::read(format!("{dir}/cmdline"))
         .ok()
@@ -126,9 +147,12 @@ pub fn query_instance(
         .and_then(read_nice)
         .map(nice_to_priority_class);
 
-    let exe_path = fs::read_link(format!("{dir}/exe"))
-        .ok()
-        .or_else(|| path.map(std::path::PathBuf::from));
+    let exe_path = fs::read_link(format!("{dir}/exe")).ok();
+    let version = exe_path
+        .as_deref()
+        .map(super::package::package_version)
+        .unwrap_or_default();
+    let exe_path = exe_path.or_else(|| path.map(std::path::PathBuf::from));
     let architecture = exe_path.as_deref().and_then(read_elf_arch);
 
     ProcessDetails {
@@ -140,6 +164,6 @@ pub fn query_instance(
         elevated,
         architecture,
         priority_class,
-        version: VersionInfo::default(),
+        version,
     }
 }

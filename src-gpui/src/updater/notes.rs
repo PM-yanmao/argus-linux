@@ -4,6 +4,7 @@
 use std::sync::Mutex;
 use std::time::Duration;
 
+#[cfg(windows)]
 use super::sources::{ReleaseSource, cause};
 use crate::update_signature::{SIGNATURE, Signatures, TrustedKeys, verify_update};
 use crate::update_state::ReleaseEntry;
@@ -191,6 +192,7 @@ pub(super) fn notes_language(signed: &SignedNotes) -> Option<String> {
 /// and language before are taken again without a download. A file that
 /// fails its signatures fails from every source; the update goes on
 /// without notes either way.
+#[cfg(windows)]
 pub(super) async fn split_notes(
     raw: &serde_json::Value,
     version: &str,
@@ -201,6 +203,7 @@ pub(super) async fn split_notes(
 }
 
 /// `split_notes` for the languages `listed`; also says which one it took.
+#[cfg(windows)]
 pub(super) async fn split_notes_in(
     listed: Vec<String>,
     version: &str,
@@ -293,7 +296,7 @@ pub(crate) fn fuzz_manifest(raw: serde_json::Value) {
     signed_notes_in(raw);
 }
 
-#[cfg(test)]
+#[cfg(all(test,windows))]
 mod tests {
     use super::*;
     use crate::update_signature::tests::{keys, pq_key};

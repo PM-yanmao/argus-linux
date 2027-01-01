@@ -342,8 +342,16 @@ pub fn smu_table_sample() -> argus_core::hardware::SmuTableSample {
     argus_core::hardware::SmuTableSample::default()
 }
 
+#[cfg(target_os = "linux")]
+#[path = "linux_rules.rs"]
+mod linux_rules;
+#[cfg(target_os = "linux")]
+pub use linux_rules::RuleRunner;
+
+#[cfg(not(target_os = "linux"))]
 pub struct RuleRunner;
 
+#[cfg(not(target_os = "linux"))]
 impl RuleRunner {
     pub fn spawn(_elevated: bool) -> Self {
         Self

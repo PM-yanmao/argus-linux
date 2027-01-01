@@ -1,10 +1,6 @@
 //! Linux platform integration for Argus (Wayland / X11 via GPUI).
 
-use crate::{
-    Options,
-    native_runtime::Host,
-    sampler::{Control, WindowState},
-};
+use crate::{Options, native_runtime::Host, sampler::Control};
 use gpui_kit::{App, Bounds, Pixels, Window};
 
 pub(crate) mod file_picker {
@@ -57,17 +53,71 @@ pub(crate) const INSTALLER_ARCH: &str = if cfg!(target_arch = "aarch64") {
 pub(crate) fn promote_probe(_host: &Host, _test: bool) {}
 
 pub(crate) fn attach_window(host: &Host, options: &Options, _window: &mut Window, _cx: &mut App) {
-    host.bind_window(1);
+    let hwnd = crate::shell::hwnd_of(_window).0;
+    host.bind_window(hwnd);
+    let close_host = host.clone();
+    _window.on_window_should_close(_cx, move |_, _| {
+        if close_host.exit_code().is_some() {
+            return true;
+        }
+        crate::shell::hide_main(&close_host);
+        false
+    });
+    if options.hidden {
+        crate::shell::started_hidden(false);
+    } else {
+        crate::shell::presented(_window.is_visible());
+    }
+    let handle = host.clone();
+    _window
+        .observe_window_visibility(move |visibility, _, _| {
+            crate::shell::presented(visibility.is_visible());
+            handle.app().sampler.send(Control::Refresh);
+        })
+        .detach();
     if !options.test {
+        if let Some(native) = host.get_window("main") {
+            crate::shell::hotkey::init(host, &native);
+        }
         crate::shell::tray::ensure_desktop_integration();
         let _ = crate::shell::build_tray(host);
+        host.wake();
     }
     host.app()
         .sampler
-        .send(Control::SetWindowProbe(Box::new(|| WindowState::Shown)));
+        .send(Control::SetWindowProbe(Box::new(move || {
+            crate::shell::sampling_state(hwnd)
+        })));
 }
 
-pub(crate) fn keep_on_top(_host: &Host, _on: bool) {}
+pub(crate) fn keep_on_top(host: &Host, on: bool) {
+    if host.hwnd() == Some(-1) {
+        use std::sync::atomic::{AtomicU64,Ordering};
+        static REQUEST:AtomicU64=AtomicU64::new(0);
+        static SERIAL:std::sync::Mutex<()>=std::sync::Mutex::new(());
+        let id=REQUEST.fetch_add(1,Ordering::SeqCst)+1;
+        // A newly constructed surface may not be mapped until after the first frame.
+        let _=std::thread::Builder::new().name("plasma-top".into()).spawn(move || {
+            for attempt in 0..12 {
+                if attempt>0 {std::thread::sleep(std::time::Duration::from_millis(100));}
+                let Ok(_guard)=SERIAL.lock() else{return};
+                if REQUEST.load(Ordering::SeqCst)!=id{return}
+                match crate::activation::keep_on_top(-1,on){
+                    Err(e) if e.kind()==std::io::ErrorKind::NotFound && attempt<11=>continue,
+                    Err(e)=>argus_core::diagnostics::warn("plasma keep above", e.kind()),
+                    Ok(())=>(),
+                }
+                return
+            }
+        });
+        return;
+    }
+    if let Some(hwnd) = host.hwnd()
+        && let Err(e) = crate::activation::keep_on_top(hwnd, on)
+    {
+        log::warn!("keep on top: {e}");
+    }
+}
 
 pub(crate) fn dark_frame(_window: &Window, _dark: bool) {}
 
@@ -98,28 +148,24 @@ fn detect_system_dark() -> bool {
     true
 }
 
-pub(crate) fn system_motion() -> bool {
-    true
-}
+#[path = "preferences.rs"]
+mod preferences;
+pub(crate) use preferences::{double_click_distance, double_click_time, system_motion};
 
 pub(crate) fn process_window(_pid: u32) -> Option<argus_core::app_windows::ProcessWindow> {
-    None
+    argus_core::linux::windows::window(_pid)
 }
 
 pub(crate) fn window_state(_handle: isize) -> Option<argus_core::app_windows::WindowState> {
-    None
+    argus_core::linux::windows::state(_handle)
 }
 
-pub(crate) fn start_window_picker(_host: &Host) {}
-
-pub(crate) fn cancel_window_picker(_host: &Host) {}
-
-pub(crate) fn double_click_time() -> std::time::Duration {
-    std::time::Duration::from_millis(400)
+pub(crate) fn start_window_picker(host: &Host) {
+    crate::window_picker::start(host);
 }
 
-pub(crate) fn double_click_distance() -> (i32, i32) {
-    (4, 4)
+pub(crate) fn cancel_window_picker(host: &Host) {
+    crate::window_picker::cancel(host);
 }
 
 pub(crate) fn update_targets() -> [String; 2] {
@@ -147,7 +193,9 @@ impl NonInteractiveSession {
 
 impl std::fmt::Display for NonInteractiveSession {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("cannot start Argus without a Wayland or X11 display (DISPLAY / WAYLAND_DISPLAY)")
+        f.write_str(
+            "cannot start Argus without a Wayland or X11 display (DISPLAY / WAYLAND_DISPLAY)",
+        )
     }
 }
 

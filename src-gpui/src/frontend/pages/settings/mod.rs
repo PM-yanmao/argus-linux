@@ -55,6 +55,7 @@ pub(super) const SECTIONS: &[&str] = &[
     "motion",
     "data",
     "rules",
+    "update",
     "transfer",
 ];
 fn section_icon(section: &str) -> &'static str {
@@ -103,6 +104,14 @@ impl Desktop {
             self.request(
                 AppCommand::HistoryUsage,
                 Some(Answer::HistoryUsage),
+                RequestMeta::default(),
+                window,
+                cx,
+            );
+            #[cfg(target_os = "linux")]
+            self.request(
+                AppCommand::UpdateStatus,
+                Some(Answer::Updates),
                 RequestMeta::default(),
                 window,
                 cx,
@@ -449,13 +458,33 @@ impl Desktop {
                         vec![autostart],
                     ));
                 }
+                #[cfg(target_os = "linux")]
+                {
+                    let enabled = self.held.settings.close_to_tray;
+                    let toggle = self.setting_toggle(
+                        "startup-close-to-tray",
+                        "settings.startup.closeToTray.title",
+                        enabled,
+                        |enabled| crate::app_command::AppCommand::SetCloseToTray { enabled },
+                        window,
+                        cx,
+                    );
+                    cards.push(self.setting_text(
+                        "startup-close-to-tray",
+                        "CloseIcon",
+                        "settings.startup.closeToTray.title",
+                        if enabled {
+                            "settings.startup.closeToTray.desc"
+                        } else {
+                            "settings.startup.closeToTray.off"
+                        },
+                        vec![toggle],
+                    ));
+                }
                 cards.push(self.start_page_setting(cx));
-                // The tray's settings are on the Components page (Windows).
-                #[cfg(not(target_os = "linux"))]
                 cards.push(self.components_link(cx));
             }
             "hotkey" => {
-                #[cfg(not(target_os = "linux"))]
                 cards.push(self.hotkey_card(window, cx));
                 let view = self
                     .btn(

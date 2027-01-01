@@ -54,8 +54,7 @@ impl Desktop {
             "settings.data.intervalDesc",
             vec![interval],
         ));
-        // The tray's interval is on the Components page (Windows).
-        #[cfg(not(target_os = "linux"))]
+        // The tray's interval is on the Components page.
         {
             cards.push(self.background_card(
                 "settings",
@@ -65,6 +64,9 @@ impl Desktop {
                 window,
                 cx,
             ));
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
             let minutes = self.release_hidden_minutes();
             let release = self.select(
                 "settings-release-hidden",

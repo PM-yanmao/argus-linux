@@ -58,7 +58,9 @@ pub fn identifier() -> &'static str {
 /// `scripts/dev-data.mjs` mirrors this derivation; change both together.
 pub fn development_identifier(workspace: &str) -> String {
     use sha2::{Digest, Sha256};
-    let workspace = if cfg!(windows) {
+    // A Windows drive path stays case-insensitive when inspected on Linux.
+    let drive = matches!(workspace.as_bytes(), [letter,b':',b'/' | b'\\',..] if letter.is_ascii_alphabetic());
+    let workspace = if cfg!(windows) || drive {
         workspace.replace('\\', "/").to_lowercase()
     } else {
         workspace.into()

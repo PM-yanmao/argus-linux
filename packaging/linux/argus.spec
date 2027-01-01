@@ -2,7 +2,7 @@
 
 Name:           argus-taskmanager
 Version:        0.10.1
-Release:        6%{?dist}
+Release:        7%{?dist}
 Summary:        Native system monitor and task manager
 License:        AGPL-3.0-or-later
 URL:            https://github.com/PM-yanmao/argus-linux
@@ -10,6 +10,7 @@ URL:            https://github.com/PM-yanmao/argus-linux
 Requires:       hicolor-icon-theme
 Suggests:       polkit
 Suggests:       iw
+Suggests:       iproute
 
 %description
 Argus is a native desktop system monitor and task manager ported to Linux
@@ -54,6 +55,10 @@ fi
 %{_datadir}/icons/hicolor/256x256/apps/dev.argus.taskmanager.png
 
 %changelog
+* Fri Jan 01 2027 PM-yanmao <48381226+PM-yanmao@users.noreply.github.com> - 0.10.1-7
+- Add Plasma window controls, tray recovery, systemd delay and backup,
+  TCP rates and SPD timing profiles.
+
 * Thu Dec 31 2026 PM-yanmao <48381226+PM-yanmao@users.noreply.github.com> - 0.10.1-6
 - Aggregate Intel i915 GPU utilization from DRM fdinfo, skip runtime-suspended
   GPUs, cache systemd service queries, and embed the Linux release version.

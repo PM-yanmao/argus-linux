@@ -38,12 +38,44 @@ fn lock_directory(dir: &Path) -> io::Result<fs::File> {
         .custom_flags(FILE_FLAG_DELETE_ON_CLOSE.0)
         .open(path)
 }
-#[cfg(not(windows))]
+// Lock the directory inode itself. Unlinking a temporary lock file could
+// allow a concurrent maintenance job to acquire a different inode.
+#[cfg(target_os = "linux")]
+fn lock_directory(dir: &Path) -> io::Result<fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(dir)?;
+    file.try_lock()?;
+    Ok(file)
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 fn lock_directory(_dir: &Path) -> io::Result<fs::File> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
         "history directory lease is only supported on Windows",
     ))
+}
+
+// Linux permits unlinking an open file. Respect a live writer's advisory
+// lock for deletions, including cleanup of a migrated watch recording.
+pub(super) fn remove_unlocked(path: &Path) -> io::Result<()> {
+    #[cfg(target_os = "linux")]
+    let _guard = {
+        use std::os::unix::fs::OpenOptionsExt;
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(path)?;
+        if !file.metadata()?.is_file() {
+            return Err(invalid());
+        }
+        file.try_lock()?;
+        file
+    };
+    fs::remove_file(path)
 }
 
 pub(super) fn remove_if_exists(path: &Path) -> io::Result<()> {
@@ -55,7 +87,7 @@ pub(super) fn remove_if_exists(path: &Path) -> io::Result<()> {
     if take_test_delete_without_posix_semantics(path) {
         return delete_without_posix_semantics(path);
     }
-    match fs::remove_file(path) {
+    match remove_unlocked(path) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
         result => result,
     }
@@ -165,7 +197,33 @@ pub(super) fn rename_file(source: &Path, destination: &Path, mode: RenameMode) -
         unsafe { MoveFileExW(PCWSTR(a.as_ptr()), PCWSTR(b.as_ptr()), flags) }
             .map_err(io::Error::other)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        if matches!(mode, RenameMode::Replace) {
+            return fs::rename(source, destination);
+        }
+        // The staging area is a directory. Publish it atomically without
+        // overwriting a destination created by another process.
+        let from = std::ffi::CString::new(source.as_os_str().as_bytes())?;
+        let to = std::ffi::CString::new(destination.as_os_str().as_bytes())?;
+        // SAFETY: both paths remain NUL-terminated and alive for this call.
+        let rc = unsafe {
+            libc::renameat2(
+                libc::AT_FDCWD,
+                from.as_ptr(),
+                libc::AT_FDCWD,
+                to.as_ptr(),
+                libc::RENAME_NOREPLACE,
+            )
+        };
+        if rc == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         match mode {
             RenameMode::Exclusive => {
@@ -174,5 +232,57 @@ pub(super) fn rename_file(source: &Path, destination: &Path, mode: RenameMode) -
             }
             RenameMode::Replace => fs::rename(source, destination),
         }
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod linux_tests {
+    use super::*;
+    use crate::history::tests::temp_dir;
+    #[test]
+    fn maintenance_and_migration_exclude_competing_owners() {
+        let dir = temp_dir("linux-lease");
+        let lease = directory_lease(&dir).unwrap();
+        assert!(directory_lease(&dir).is_err());
+        assert!(crate::history::marker::pin_marker(&dir, true).is_err());
+        drop(lease);
+        let pin = crate::history::marker::pin_marker(&dir, true).unwrap();
+        assert!(directory_lease(&dir).is_err());
+        drop(pin);
+        drop(directory_lease(&dir).unwrap());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn live_writer_blocks_removal_and_another_writer_but_allows_readers() {
+        let dir = temp_dir("linux-writer");
+        let path = day_path(&dir, 20_000);
+        let writer = open_writable(&path).unwrap();
+        assert!(open_writable(&path).is_err());
+        assert!(fs::File::open(&path).is_ok());
+        assert!(remove_unlocked(&path).is_err());
+        drop(writer);
+        remove_unlocked(&path).unwrap();
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn exclusive_directory_publish_never_replaces_a_racing_destination() {
+        let dir = temp_dir("linux-publish");
+        let a = dir.join("stage");
+        let b = dir.join("published");
+        fs::create_dir(&a).unwrap();
+        fs::create_dir(&b).unwrap();
+        assert_eq!(
+            rename_file(&a, &b, RenameMode::Exclusive)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        assert!(a.is_dir() && b.is_dir());
+        fs::remove_dir(&b).unwrap();
+        rename_file(&a, &b, RenameMode::Exclusive).unwrap();
+        assert!(!a.exists() && b.is_dir());
+        fs::remove_dir_all(dir).unwrap();
     }
 }

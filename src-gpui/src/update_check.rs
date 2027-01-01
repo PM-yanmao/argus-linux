@@ -52,6 +52,7 @@ fn check_release(
     let text = std::fs::read(manifest).map_err(|e| format!("manifest: {e}"))?;
     let raw: Value = serde_json::from_slice(&text).map_err(|_| "manifest is not JSON")?;
     check_manifest(
+        &crate::platform::update_targets(),
         &raw,
         |name| std::fs::read(folder.join(name)).map_err(|e| format!("{name}: {e}")),
         keys,
@@ -59,6 +60,7 @@ fn check_release(
 }
 
 fn check_manifest(
+    targets: &[String; 2],
     raw: &Value,
     read: impl Fn(&str) -> Result<Vec<u8>, String>,
     keys: &TrustedKeys,
@@ -72,10 +74,7 @@ fn check_manifest(
         .as_object()
         .ok_or("manifest has no platforms")?;
     // The entry this build's updater would take must be there.
-    if !crate::platform::update_targets()
-        .iter()
-        .any(|target| platforms.contains_key(target))
-    {
+    if !targets.iter().any(|target| platforms.contains_key(target)) {
         return Err("no entry for this architecture".into());
     }
     let mut checked = Vec::new();
@@ -145,7 +144,19 @@ fn check_manifest(
 
 #[cfg(test)]
 mod tests {
-    use super::check_manifest;
+    // This fixture signs NSIS installers, independently of the test host.
+    fn installer_targets() -> [String; 2] {
+        let platform = format!("windows-{}", std::env::consts::ARCH);
+        [platform.clone(), format!("{platform}-nsis")]
+    }
+
+    fn check_manifest(
+        raw: &Value,
+        read: impl Fn(&str) -> Result<Vec<u8>, String>,
+        keys: &super::TrustedKeys,
+    ) -> Result<Vec<String>, String> {
+        super::check_manifest(&installer_targets(), raw, read, keys)
+    }
     use crate::update_signature::tests::{DATA, DATA_SIG, keys, pq_key};
     use argus_update_signature::{Arch, Artifact};
     use serde_json::{Value, json};
@@ -162,7 +173,7 @@ mod tests {
             }
             fields
         };
-        let [platform, nsis] = crate::platform::update_targets();
+        let [platform, nsis] = installer_targets();
         let arch = if cfg!(target_arch = "aarch64") {
             "arm64"
         } else {
@@ -196,7 +207,7 @@ mod tests {
     #[test]
     fn entries_must_name_their_own_installer() {
         let mut raw = manifest(None);
-        let [platform, _] = crate::platform::update_targets();
+        let [platform, _] = installer_targets();
         raw["platforms"][&platform]["url"] = json!("https://example.invalid/Argus_1.2.3_x64.exe");
         assert!(check_manifest(&raw, read, &keys(None, false)).is_err());
         let mut other = manifest(None);

@@ -132,6 +132,23 @@ impl Desktop {
                 tables,
             ));
         }
+        #[cfg(target_os = "linux")]
+        for profile in &data.spd {
+            let cells = profile.minimum_ps.iter().map(|(name, ps)| {
+                self.sensor_reading(
+                    format!("{name} min"),
+                    crate::regional::decimal(f64::from(*ps) / 1000., 3),
+                    "ns",
+                ).into_any_element()
+            }).collect::<Vec<_>>();
+            cards.push(self.card(
+                format!("SPD · {} · {}", profile.device, label("performance.memory.timings")),
+                None,
+                Some(if profile.verified { "CRC ✓" } else { "CRC —" }.to_owned()),
+                false,
+                self.reading_grid(cells, width),
+            ));
+        }
         if !data.temperatures.is_empty() {
             let cells = data
                 .temperatures

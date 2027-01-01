@@ -73,6 +73,8 @@ struct DrmGpu {
     info: Arc<GpuInfo>,
     hwmon_dir: Option<PathBuf>,
     xe_gts: Vec<XeGt>,
+    pmu: super::xe_pmu::Probe,
+    reported_source: Option<GpuUtilSource>,
     last_sample_at: Option<Instant>,
     is_nvidia: bool,
 }
@@ -107,6 +109,7 @@ pub struct LinuxHardwareSource {
     hwmon_core_temps: Vec<CoreTempNode>,
     hwmon_fans: Vec<(String, PathBuf)>,
     hwmon_mem_temps: Vec<MemoryTempNode>,
+    spd: Vec<super::spd::Profile>,
     hwmon_cpu_power_uw: Option<PathBuf>,
     hwmon_soc_power_uw: Option<PathBuf>,
     rapl_pkg: Option<RaplDomain>,
@@ -133,8 +136,8 @@ pub struct LinuxHardwareSource {
     npu_devices: Vec<AccelNpu>,
     fdinfo_at: Option<Instant>,
     cached_fdinfo: HashMap<String, (u64, u64)>,
-    prev_fdinfo_engines: HashMap<(String, String, u32), u64>,
-    cached_fdinfo_util: HashMap<String, [f32; 4]>,
+    prev_fdinfo_engines: super::gpu::Devices,
+    cached_fdinfo_util: HashMap<String, [f32; 5]>,
     last_io_at: Option<Instant>,
 }
 
@@ -154,7 +157,8 @@ impl LinuxHardwareSource {
             hwmon_cpu_power_uw,
             hwmon_soc_power_uw,
         ) = discover_hwmon();
-        let memory_info = Arc::new(read_memory_info(mem_total, !hwmon_mem_temps.is_empty()));
+        let mut spd = Vec::new();
+        let memory_info = Arc::new(read_memory_info(mem_total, !hwmon_mem_temps.is_empty(), &mut spd));
         let (rapl_pkg, rapl_cores, rapl_uncore, rapl_dram, rapl_psys) = discover_rapl();
         let gpu_topology = gpu_topology();
         let gpu_cards = discover_drm_gpus(mem_total);
@@ -164,6 +168,7 @@ impl LinuxHardwareSource {
             hw_core_map: cpu.hw_core_map,
             hw_core_fallback: cpu.hw_core_fallback,
             memory_info,
+            spd,
             mem_total,
             hwmon_cpu_temp,
             hwmon_cpu_crit,
@@ -369,7 +374,7 @@ pub fn parse_spd5118_header(bytes: &[u8]) -> (Option<&'static str>, Option<&'sta
     (kind, form)
 }
 
-fn read_spd5118_eeproms() -> (Option<String>, Option<String>, u32) {
+fn read_spd5118_eeproms(profiles: &mut Vec<super::spd::Profile>) -> (Option<String>, Option<String>, u32) {
     use std::io::Read;
     let Ok(entries) = fs::read_dir("/sys/bus/i2c/devices") else {
         return (None, None, 0);
@@ -378,7 +383,7 @@ fn read_spd5118_eeproms() -> (Option<String>, Option<String>, u32) {
         .flatten()
         .filter_map(|e| {
             let name = e.file_name().to_string_lossy().into_owned();
-            if name.contains("-005") {
+            if name.contains("-005") && read_trimmed(&e.path().join("name")).as_deref() == Some("spd5118") {
                 let p = e.path().join("eeprom");
                 p.exists().then_some(p)
             } else {
@@ -395,8 +400,8 @@ fn read_spd5118_eeproms() -> (Option<String>, Option<String>, u32) {
         let Ok(mut file) = fs::File::open(&path) else {
             continue;
         };
-        let mut buf = [0u8; 64];
-        let Ok(n) = file.read(&mut buf) else {
+        let mut buf = [0u8; 512];
+        let Ok(n) = file.read(&mut buf[..128]) else {
             continue;
         };
         if n < 4 {
@@ -404,6 +409,16 @@ fn read_spd5118_eeproms() -> (Option<String>, Option<String>, u32) {
         }
         count += 1;
         let (k, f) = parse_spd5118_header(&buf[..n]);
+        let len = if n == 128 && buf[2] == 0x12 && file.read_exact(&mut buf[128..]).is_ok() {
+            512
+        } else {
+            n
+        };
+        if let Some(device) = path.parent().and_then(|p| p.file_name()).and_then(|s| s.to_str())
+            && let Some(profile) = super::spd::parse(device.to_owned(), &buf[..len])
+        {
+            profiles.push(profile);
+        }
         if kind.is_none()
             && let Some(k) = k
         {
@@ -416,6 +431,18 @@ fn read_spd5118_eeproms() -> (Option<String>, Option<String>, u32) {
         }
     }
     (kind, form, count)
+}
+
+#[test]
+#[ignore = "requires readable SPD5118 memory"]
+fn live_spd_timings() {
+    let mut profiles = Vec::new();
+    read_spd5118_eeproms(&mut profiles);
+    assert!(!profiles.is_empty());
+    for p in profiles {
+        println!("CRC={} {:?}", p.verified, p.minimum_ps);
+        assert!(p.minimum_ps.iter().any(|(k, _)| k == "tRCD"));
+    }
 }
 
 fn valid_form_factor(value: &str) -> bool {
@@ -437,7 +464,7 @@ fn merge_memory_form(info: &mut MemoryInfo, spd_form: Option<String>) {
     }
 }
 
-fn read_memory_info(mem_total: u64, has_spd5118: bool) -> MemoryInfo {
+fn read_memory_info(mem_total: u64, has_spd5118: bool, profiles: &mut Vec<super::spd::Profile>) -> MemoryInfo {
     let mut info = MemoryInfo::default();
     if let Ok(bytes) = fs::read("/sys/firmware/dmi/tables/DMI") {
         crate::hardware::parse_smbios_raw_dmi(&bytes, &mut info);
@@ -455,7 +482,7 @@ fn read_memory_info(mem_total: u64, has_spd5118: bool) -> MemoryInfo {
     {
         parse_udev_dmi_memory(&String::from_utf8_lossy(&out.stdout), &mut info);
     }
-    let (spd_kind, spd_form, spd_count) = read_spd5118_eeproms();
+    let (spd_kind, spd_form, spd_count) = read_spd5118_eeproms(profiles);
     if let Some(sk) = spd_kind
         && (info.kind.is_none() || sk == "LPDDR5X")
     {
@@ -1298,7 +1325,6 @@ fn discover_drm_gpus(mem_total: u64) -> Vec<DrmGpu> {
                     idle_path: idle.is_file().then_some(idle),
                     prev_idle_ms: None,
                 });
-                engines.push("3D".to_owned());
             }
             let gt1 = dev.join("tile0/gt1");
             if gt1.is_dir() {
@@ -1309,18 +1335,14 @@ fn discover_drm_gpus(mem_total: u64) -> Vec<DrmGpu> {
                         idle_path: Some(idle),
                         prev_idle_ms: None,
                     });
-                    engines.push("Video".to_owned());
                 }
             }
-        } else if driver == "i915" {
-            engines = vec!["3D".to_owned(), "Copy".to_owned(), "Video".to_owned()];
-        } else if driver == "amdgpu" {
-            engines = vec![
-                "3D".to_owned(),
-                "Compute".to_owned(),
-                "Copy".to_owned(),
-                "Video".to_owned(),
-            ];
+        }
+        if matches!(driver.as_str(), "xe" | "i915" | "amdgpu") {
+            engines = super::gpu::LABELS.iter().map(|s| s.to_string()).collect();
+            if driver == "amdgpu" {
+                engines.truncate(4);
+            }
         } else if is_nvidia {
             engines = vec![
                 "GPU".to_owned(),
@@ -1374,6 +1396,8 @@ fn discover_drm_gpus(mem_total: u64) -> Vec<DrmGpu> {
             }),
             hwmon_dir,
             xe_gts,
+            pmu: Default::default(),
+            reported_source: None,
             last_sample_at: None,
             is_nvidia,
         });
@@ -1414,6 +1438,8 @@ fn discover_drm_gpus(mem_total: u64) -> Vec<DrmGpu> {
             }),
             hwmon_dir: None,
             xe_gts: Vec::new(),
+            pmu: Default::default(),
+            reported_source: None,
             last_sample_at: None,
             is_nvidia: true,
         });
@@ -1449,92 +1475,6 @@ pub fn idle_residency_busy_pct(prev_idle_ms: u64, cur_idle_ms: u64, dt_ms: f64) 
 pub fn parse_drm_fdinfo(text: &str) -> Option<(String, String, u64, u64)> {
     let parsed = super::gpu::parse_process_drm_fdinfo(text)?;
     Some((parsed.pdev, parsed.client_id, parsed.dedicated, parsed.shared))
-}
-
-pub fn compute_fdinfo_engine_util(
-    prev: &HashMap<(String, String, u32), u64>,
-    cur: &HashMap<(String, String, u32), u64>,
-    dt_ns: f64,
-) -> HashMap<String, [f32; 4]> {
-    let mut out = HashMap::new();
-    if dt_ns <= 1_000_000.0 {
-        return out;
-    }
-    let mut sums: HashMap<String, [u64; 4]> = HashMap::new();
-    for (key, &cur_ns) in cur {
-        let Some(&prev_ns) = prev.get(key) else {
-            continue;
-        };
-        let Some(delta) = cur_ns.checked_sub(prev_ns) else {
-            continue;
-        };
-        let idx = key.2 as usize;
-        if idx < 4 {
-            let entry = sums.entry(key.0.clone()).or_insert([0; 4]);
-            entry[idx] = entry[idx].saturating_add(delta);
-        }
-    }
-    for (pdev, ns_arr) in sums {
-        let pcts = ns_arr.map(|ns| ((ns as f64 / dt_ns) * 100.0).clamp(0.0, 100.0) as f32);
-        out.insert(pdev, pcts);
-    }
-    out
-}
-
-fn sample_drm_fdinfo(
-    target_slots: &HashSet<String>,
-) -> (
-    HashMap<String, (u64, u64)>,
-    HashMap<(String, String, u32), u64>,
-) {
-    let mut totals: HashMap<String, (u64, u64)> = HashMap::new();
-    let mut engines: HashMap<(String, String, u32), u64> = HashMap::new();
-    if target_slots.is_empty() {
-        return (totals, engines);
-    }
-    let mut seen_clients: HashSet<(String, String)> = HashSet::new();
-    let Ok(procs) = fs::read_dir("/proc") else {
-        return (totals, engines);
-    };
-    for proc_entry in procs.flatten() {
-        let name = proc_entry.file_name();
-        let Some(pid_str) = name.to_str() else {
-            continue;
-        };
-        if !pid_str.bytes().all(|b| b.is_ascii_digit()) {
-            continue;
-        }
-        let fd_dir = proc_entry.path().join("fd");
-        let Ok(fds) = fs::read_dir(&fd_dir) else {
-            continue;
-        };
-        for fd in fds.flatten() {
-            let Ok(target) = fs::read_link(fd.path()) else {
-                continue;
-            };
-            let s = target.to_string_lossy();
-            if !(s.starts_with("/dev/dri/renderD") || s.starts_with("/dev/dri/card")) {
-                continue;
-            }
-            let fdinfo_path = proc_entry.path().join("fdinfo").join(fd.file_name());
-            if let Ok(text) = fs::read_to_string(fdinfo_path)
-                && let Some(parsed) = super::gpu::parse_process_drm_fdinfo(&text)
-                && target_slots.contains(&parsed.pdev)
-                && seen_clients.insert((parsed.pdev.clone(), parsed.client_id.clone()))
-            {
-                let entry = totals.entry(parsed.pdev.clone()).or_insert((0, 0));
-                entry.0 = entry.0.saturating_add(parsed.dedicated);
-                entry.1 = entry.1.saturating_add(parsed.shared);
-                for (node, _label, ns) in parsed.engines {
-                    let e = engines
-                        .entry((parsed.pdev.clone(), parsed.client_id.clone(), node))
-                        .or_insert(0);
-                    *e = e.saturating_add(ns);
-                }
-            }
-        }
-    }
-    (totals, engines)
 }
 
 /// Normalizes a PCI bus ID (e.g. `"00000000:01:00.0"` -> `"0000:01:00.0"`).
@@ -1585,7 +1525,7 @@ struct NvidiaSmiRow {
     bus_id: String,
     name: String,
     driver_version: String,
-    util: f32,
+    util: Option<f32>,
     mem_util: Option<f32>,
     enc_util: f32,
     dec_util: f32,
@@ -1630,7 +1570,7 @@ fn parse_nvidia_smi_csv(text: &str) -> Vec<NvidiaSmiRow> {
                 bus_id: normalize_pci_bus_id(cols[0]),
                 name: cols[1].trim().to_owned(),
                 driver_version: cols[2].trim().to_owned(),
-                util: parse_f(cols[3]).unwrap_or(0.0).clamp(0.0, 100.0),
+                util: parse_f(cols[3]).filter(|v| (0.0..=100.0).contains(v)),
                 mem_util: parse_f(cols[4]).map(|v| v.clamp(0.0, 100.0)),
                 enc_util: parse_f(cols[5]).unwrap_or(0.0).clamp(0.0, 100.0),
                 dec_util: parse_f(cols[6]).unwrap_or(0.0).clamp(0.0, 100.0),
@@ -1691,7 +1631,7 @@ fn query_nvidia_smi() -> Vec<NvidiaSmiRow> {
 }
 
 fn nvidia_engines(row: &NvidiaSmiRow) -> [f32; 3] {
-    [row.util, row.enc_util, row.dec_util]
+    [row.util.unwrap_or_default(), row.enc_util, row.dec_util]
 }
 
 pub fn is_pci_device_suspended(dev_path: &Path) -> bool {
@@ -1724,14 +1664,19 @@ fn sample_gpus(
     cards: &mut [DrmGpu],
     now: Instant,
     fdinfo_mem: &HashMap<String, (u64, u64)>,
-    fdinfo_util: &HashMap<String, [f32; 4]>,
+    fdinfo_util: &HashMap<String, [f32; 5]>,
 ) -> Vec<GpuStats> {
     let any_awake_nvidia = cards
         .iter()
         .any(|c| c.is_nvidia && !is_pci_device_suspended(&c.dev_path));
-    static CACHE: std::sync::OnceLock<std::sync::Mutex<super::gpu::Snapshot<NvidiaSmiRow>>> = std::sync::OnceLock::new();
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<super::gpu::Snapshot<NvidiaSmiRow>>> =
+        std::sync::OnceLock::new();
     let nvidia_rows = if any_awake_nvidia {
-        super::gpu::snapshot(&CACHE, std::time::Duration::from_millis(500), query_nvidia_smi)
+        super::gpu::snapshot(
+            &CACHE,
+            std::time::Duration::from_millis(500),
+            query_nvidia_smi,
+        )
     } else {
         Vec::new()
     };
@@ -1746,46 +1691,67 @@ fn sample_gpus(
 
             let mut stats = GpuStats {
                 info: card.info.clone(),
-                util_source: GpuUtilSource::Windows,
+                util_source: GpuUtilSource::Unavailable,
                 engines: vec![0.0; card.info.engines.len()],
                 ..Default::default()
             };
             if is_pci_device_suspended(&card.dev_path) {
+                card.pmu.stop();
+                for gt in &mut card.xe_gts {
+                    gt.prev_idle_ms = None;
+                }
                 return stats;
             }
             let mut details = GpuDetails::default();
             let mut has_details = false;
 
-            if card.driver == "xe" && !card.xe_gts.is_empty() {
-                let mut gt_busy = Vec::with_capacity(card.xe_gts.len());
-                for (i, gt) in card.xe_gts.iter_mut().enumerate() {
-                    let mut pct = 0.0f32;
-                    if let Some(idle_path) = &gt.idle_path
-                        && let Some(cur_idle) = read_u64(idle_path)
-                    {
-                        if let (Some(prev), Some(dt)) = (gt.prev_idle_ms, dt_ms)
-                            && let Some(b) = idle_residency_busy_pct(prev, cur_idle, dt)
-                        {
-                            pct = b;
-                        }
-                        gt.prev_idle_ms = Some(cur_idle);
-                    }
-                    if i < stats.engines.len() {
-                        stats.engines[i] = pct;
-                    }
-                    gt_busy.push(pct);
+            let mut loads = card
+                .pci_slot
+                .as_ref()
+                .and_then(|slot| fdinfo_util.get(slot))
+                .copied()
+                .unwrap_or_default();
+            if matches!(card.driver.as_str(), "xe" | "i915" | "amdgpu") {
+                if card
+                    .pci_slot
+                    .as_ref()
+                    .is_some_and(|s| fdinfo_util.contains_key(s))
+                {
+                    stats.util_source = GpuUtilSource::Process;
                 }
-                stats.util = gt_busy.iter().copied().fold(0.0f32, f32::max);
-
-                let gt0 = &card.xe_gts[0];
-                stats.clock_mhz = read_u64(&gt0.freq_dir.join("act_freq"))
-                    .or_else(|| read_u64(&gt0.freq_dir.join("cur_freq")))
+                if card.driver == "xe"
+                    && let Some(slot) = &card.pci_slot
+                    && card.pmu.update(slot, &mut loads)
+                {
+                    stats.util_source = GpuUtilSource::XePmu;
+                }
+                stats
+                    .engines
+                    .copy_from_slice(&loads[..card.info.engines.len()]);
+                stats.util = stats.engines.iter().copied().fold(0f32, f32::max);
+            }
+            if card.driver == "xe" {
+                let Some(gt0) = card.xe_gts.first() else {
+                    return stats;
+                };
+                let freq_dir = gt0.freq_dir.clone();
+                let gt_busy: Vec<_> = card
+                    .xe_gts
+                    .iter_mut()
+                    .map(|gt| {
+                        let cur = gt.idle_path.as_deref().and_then(read_u64);
+                        let prev = std::mem::replace(&mut gt.prev_idle_ms, cur);
+                        idle_residency_busy_pct(prev?, cur?, dt_ms?)
+                    })
+                    .collect();
+                stats.clock_mhz = read_u64(&freq_dir.join("act_freq"))
+                    .or_else(|| read_u64(&freq_dir.join("cur_freq")))
                     .map(|v| v as f32);
-                stats.clock_max_mhz = read_u64(&gt0.freq_dir.join("max_freq"))
-                    .or_else(|| read_u64(&gt0.freq_dir.join("rp0_freq")))
+                stats.clock_max_mhz = read_u64(&freq_dir.join("max_freq"))
+                    .or_else(|| read_u64(&freq_dir.join("rp0_freq")))
                     .map(|v| v as f32);
-                if let Some(min_f) = read_u64(&gt0.freq_dir.join("min_freq"))
-                    .or_else(|| read_u64(&gt0.freq_dir.join("rpn_freq")))
+                if let Some(min_f) = read_u64(&freq_dir.join("min_freq"))
+                    .or_else(|| read_u64(&freq_dir.join("rpn_freq")))
                     .map(|v| v as f32)
                 {
                     stats.integrated_sensors = Some(IntegratedGpuSensors {
@@ -1793,8 +1759,8 @@ fn sample_gpus(
                         clock_mhz: stats.clock_mhz,
                         minimum_clock_mhz: Some(min_f),
                         maximum_clock_mhz: stats.clock_max_mhz,
-                        gt_activity_percent: gt_busy.first().copied(),
-                        media_activity_percent: gt_busy.get(1).copied(),
+                        gt_activity_percent: gt_busy.first().copied().flatten(),
+                        media_activity_percent: gt_busy.get(1).copied().flatten(),
                         ..Default::default()
                     });
                 }
@@ -1805,45 +1771,30 @@ fn sample_gpus(
                 stats.clock_max_mhz = read_u64(&card.dev_path.join("gt_max_freq_mhz"))
                     .or_else(|| read_u64(&card.dev_path.join("gt/gt0/rps_max_freq_mhz")))
                     .map(|v| v as f32);
-                if let Some(&[u3d, ucomp, ucopy, uvid]) = card
+                if !card
                     .pci_slot
-                    .as_deref()
-                    .and_then(|s| fdinfo_util.get(s))
+                    .as_ref()
+                    .is_some_and(|s| fdinfo_util.contains_key(s))
+                    && let Some(v) = read_u64(&card.dev_path.join("gpu_busy_percent"))
                 {
-                    let e0 = u3d.max(ucomp);
-                    if let Some(slot) = stats.engines.get_mut(0) {
-                        *slot = e0;
-                    }
-                    if let Some(slot) = stats.engines.get_mut(1) {
-                        *slot = ucopy;
-                    }
-                    if let Some(slot) = stats.engines.get_mut(2) {
-                        *slot = uvid;
-                    }
-                    stats.util = e0.max(ucopy).max(uvid);
-                } else if let Some(busy) = read_u64(&card.dev_path.join("gpu_busy_percent")) {
-                    let b = (busy as f32).clamp(0.0, 100.0);
-                    stats.util = b;
-                    if let Some(slot) = stats.engines.first_mut() {
-                        *slot = b;
-                    }
+                    stats.util = v.min(100) as f32;
+                    stats.util_source = GpuUtilSource::Sysfs;
                 }
             } else if card.driver == "amdgpu" {
-                let busy = read_u64(&card.dev_path.join("gpu_busy_percent"))
-                    .map(|v| (v as f32).clamp(0.0, 100.0))
-                    .unwrap_or(0.0);
+                let busy = read_u64(&card.dev_path.join("gpu_busy_percent"));
                 let video = read_u64(&card.dev_path.join("vcn_busy_percent"))
-                    .or_else(|| read_u64(&card.dev_path.join("mm_busy_percent")))
-                    .map(|v| (v as f32).clamp(0.0, 100.0))
-                    .unwrap_or(0.0);
-                if let Some(slot) = stats.engines.get_mut(0) {
-                    *slot = busy;
+                    .or_else(|| read_u64(&card.dev_path.join("mm_busy_percent")));
+                if let Some(v) = video {
+                    stats.engines[3] = v.min(100) as f32;
                 }
-                if let Some(slot) = stats.engines.get_mut(3) {
-                    *slot = video;
+                if let Some(v) = busy {
+                    stats.util_source = GpuUtilSource::Sysfs;
+                    stats.util = v.min(100) as f32;
+                } else {
+                    stats.util = stats.engines.iter().copied().fold(0f32, f32::max);
                 }
-                stats.util = busy.max(video);
-                stats.dedicated_used = read_u64(&card.dev_path.join("mem_info_vram_used")).unwrap_or(0);
+                stats.dedicated_used =
+                    read_u64(&card.dev_path.join("mem_info_vram_used")).unwrap_or(0);
                 stats.shared_used = read_u64(&card.dev_path.join("mem_info_gtt_used")).unwrap_or(0);
                 if let Ok(sclk) = fs::read_to_string(card.dev_path.join("pp_dpm_sclk")) {
                     let (cur, max) = parse_amdgpu_dpm_clocks(&sclk);
@@ -1855,14 +1806,15 @@ fn sample_gpus(
                     stats.memory_clock_mhz = stats.memory_clock_mhz.or(cur);
                 }
             } else {
-                let busy = read_u64(&card.dev_path.join("gpu_busy_percent"))
-                    .map(|v| (v as f32).clamp(0.0, 100.0))
-                    .unwrap_or(0.0);
-                stats.util = busy;
-                if let Some(slot) = stats.engines.first_mut() {
-                    *slot = busy;
+                if let Some(busy) = read_u64(&card.dev_path.join("gpu_busy_percent")) {
+                    stats.util = busy.min(100) as f32;
+                    stats.util_source = GpuUtilSource::Sysfs;
+                    if let Some(slot) = stats.engines.first_mut() {
+                        *slot = stats.util;
+                    }
                 }
-                stats.dedicated_used = read_u64(&card.dev_path.join("mem_info_vram_used")).unwrap_or(0);
+                stats.dedicated_used =
+                    read_u64(&card.dev_path.join("mem_info_vram_used")).unwrap_or(0);
                 stats.shared_used = read_u64(&card.dev_path.join("mem_info_gtt_used")).unwrap_or(0);
             }
 
@@ -1907,7 +1859,9 @@ fn sample_gpus(
                 if details.fan_percent.is_none()
                     && let Some(pwm) = read_u64(&h.join("pwm1"))
                 {
-                    let pwm_max = read_u64(&h.join("pwm1_max")).filter(|&m| m > 0).unwrap_or(255);
+                    let pwm_max = read_u64(&h.join("pwm1_max"))
+                        .filter(|&m| m > 0)
+                        .unwrap_or(255);
                     details.fan_percent =
                         Some(((pwm as f32 / pwm_max as f32) * 100.0).clamp(0.0, 100.0));
                     has_details = true;
@@ -1938,8 +1892,8 @@ fn sample_gpus(
                 details.generation = Some(pcie_gen);
                 has_details = true;
             }
-            if let Some(width) = read_u64(&card.dev_path.join("current_link_width"))
-                .filter(|&w| w > 0 && w <= 64)
+            if let Some(width) =
+                read_u64(&card.dev_path.join("current_link_width")).filter(|&w| w > 0 && w <= 64)
             {
                 details.lanes = Some(width as u32);
                 has_details = true;
@@ -1951,9 +1905,11 @@ fn sample_gpus(
                     .as_deref()
                     .and_then(|s| nvidia_rows.iter().find(|r| r.bus_id == s))
             {
-                stats.util = row.util;
+                if let Some(util) = row.util {
+                    stats.util = util;
+                    stats.util_source = GpuUtilSource::Nvml;
+                }
                 stats.engines = nvidia_engines(row).to_vec();
-                stats.util_source = GpuUtilSource::Nvml;
                 stats.dedicated_used = row.mem_used;
                 if row.mem_total > 0 && card.info.dedicated_total == 0 {
                     let mut updated = (*card.info).clone();
@@ -1985,6 +1941,10 @@ fn sample_gpus(
                 }
             }
 
+            if super::gpu::global_monitor() && card.reported_source != Some(stats.util_source) {
+                eprintln!("GPU {}: {}", card.info.name, stats.util_source.as_str());
+                card.reported_source = Some(stats.util_source);
+            }
             let _ = &card.vendor_hex;
             if has_details {
                 stats.details = Some(Arc::new(details));
@@ -3187,12 +3147,13 @@ impl HardwareSource for LinuxHardwareSource {
                 })
             })
             .collect();
-        let memory_sensors = (!mem_temps.is_empty()).then(|| {
+        let memory_sensors = (!mem_temps.is_empty() || !self.spd.is_empty()).then(|| {
             Arc::new(MemorySensors {
+                spd: self.spd.clone(),
                 timings: Vec::new(),
+                temperature_state: if mem_temps.is_empty() { SensorState::NoData } else { SensorState::Ready },
                 temperatures: mem_temps,
                 timing_state: SensorState::Unsupported,
-                temperature_state: SensorState::Ready,
             })
         });
 
@@ -3223,7 +3184,7 @@ impl HardwareSource for LinuxHardwareSource {
 
         if self
             .fdinfo_at
-            .is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_secs(2))
+            .is_none_or(|t| now.saturating_duration_since(t) >= super::gpu::SAMPLE_MIN_INTERVAL)
         {
             self.gpu_changed = self.gpu_topology != gpu_topology();
             let dt_ns = self
@@ -3232,14 +3193,10 @@ impl HardwareSource for LinuxHardwareSource {
             let slots: HashSet<String> = self
                 .gpu_cards
                 .iter()
+                .filter(|c| !is_pci_device_suspended(&c.dev_path))
                 .filter_map(|c| c.pci_slot.clone())
                 .collect();
-            let (mem, cur_engines) = sample_drm_fdinfo(&slots);
-            self.cached_fdinfo = mem;
-            self.cached_fdinfo_util = dt_ns
-                .map(|dt| compute_fdinfo_engine_util(&self.prev_fdinfo_engines, &cur_engines, dt))
-                .unwrap_or_default();
-            self.prev_fdinfo_engines = cur_engines;
+            (self.cached_fdinfo,self.cached_fdinfo_util)=super::gpu::sample_devices(&slots,&mut self.prev_fdinfo_engines,dt_ns);
             self.fdinfo_at = Some(now);
         }
 
@@ -3283,10 +3240,6 @@ impl HardwareSource for LinuxHardwareSource {
     fn gpu_node_engine(&self, luid: u64, node: u32) -> Option<usize> {
         let card = self.gpu_cards.iter().find(|c| c.luid == luid)?;
         let len = card.info.engines.len();
-        if len == 2 {
-            // Intel xe GT-level layout: ["3D", "Video"]
-            return Some(if node == 3 { 1 } else { 0 });
-        }
         ((node as usize) < len).then_some(node as usize)
     }
 
@@ -3765,7 +3718,7 @@ E:MEMORY_DEVICE_1_LOCATOR=DIMM 1
         assert_eq!(rows[0].bus_id, "0000:01:00.0");
         assert_eq!(rows[0].name, "NVIDIA GeForce RTX 4080");
         assert_eq!(rows[0].driver_version, "565.77");
-        assert_eq!(rows[0].util, 42.0);
+        assert_eq!(rows[0].util, Some(42.0));
         assert_eq!(rows[0].mem_util, Some(18.0));
         assert_eq!(rows[0].enc_util, 10.0);
         assert_eq!(rows[0].dec_util, 5.0);
@@ -3793,12 +3746,15 @@ E:MEMORY_DEVICE_1_LOCATOR=DIMM 1
 
         assert_eq!(rows[0].index, 2);
         assert_eq!(nvidia_engines(&rows[0]), [0.0; 3]);
+        assert_eq!(rows[0].util, Some(0.0));
+        let missing = csv.replace("620.85.02, 0,", "620.85.02, N/A,");
+        assert_eq!(parse_nvidia_smi_csv(&missing)[0].util, None);
     }
 
     #[test]
     fn memory_activity_is_not_a_copy_engine() {
         let row = NvidiaSmiRow {
-            util: 41.0, mem_util: Some(99.0), enc_util: 13.0, dec_util: 7.0,
+            util: Some(41.0), mem_util: Some(99.0), enc_util: 13.0, dec_util: 7.0,
             ..Default::default()
         };
         assert_eq!(nvidia_engines(&row), [41.0, 13.0, 7.0]);
@@ -3824,29 +3780,72 @@ E:MEMORY_DEVICE_1_LOCATOR=DIMM 1
     }
 
     #[test]
-    fn aggregates_i915_fdinfo_engine_utilization() {
-        let slot = "0000:00:02.0".to_owned();
-        let mut prev = HashMap::new();
-        prev.insert((slot.clone(), "1".to_owned(), 0), 100_000_000);
-        prev.insert((slot.clone(), "2".to_owned(), 0), 500_000_000);
-        prev.insert((slot.clone(), "1".to_owned(), 2), 900_000_000); // regressed below
-        prev.insert((slot.clone(), "1".to_owned(), 3), 200_000_000);
+    fn amd_global_load_is_not_the_3d_engine() {
+        let base = std::env::temp_dir().join(format!("argus-amd-test-{}", std::process::id()));
+        write_sysfs(
+            &base,
+            &[("gpu_busy_percent", "37"), ("vcn_busy_percent", "80")],
+        );
+        let mut card = DrmGpu {
+            luid: 1,
+            dev_path: base.clone(),
+            pci_slot: Some("0000:02:00.0".into()),
+            driver: "amdgpu".into(),
+            vendor_hex: "0x1002".into(),
+            info: Arc::new(GpuInfo {
+                engines: super::super::gpu::LABELS[..4]
+                    .iter()
+                    .map(|s| s.to_string())
+                    .collect(),
+                ..Default::default()
+            }),
+            hwmon_dir: None,
+            xe_gts: vec![],
+            last_sample_at: None,
+            is_nvidia: false,
+            pmu: Default::default(),
+            reported_source: None,
+        };
+        let rates = HashMap::from([("0000:02:00.0".into(), [10., 20., 30., 40., 0.])]);
+        let sample = |c: &mut DrmGpu| {
+            sample_gpus(
+                std::slice::from_mut(c),
+                Instant::now(),
+                &HashMap::new(),
+                &rates,
+            )
+            .remove(0)
+        };
+        let g = sample(&mut card);
+        assert_eq!(g.util, 37.);
+        assert_eq!(g.engines, [10., 20., 30., 80.]);
+        assert_eq!(g.util_source, GpuUtilSource::Sysfs);
+        fs::remove_file(base.join("gpu_busy_percent")).unwrap();
+        fs::remove_file(base.join("vcn_busy_percent")).unwrap();
+        assert_eq!(sample(&mut card).util, 40.);
+        fs::remove_dir(base).unwrap();
+    }
 
-        let mut cur = HashMap::new();
-        // +350ms + +400ms = 750ms over 1000ms => 75%
-        cur.insert((slot.clone(), "1".to_owned(), 0), 450_000_000);
-        cur.insert((slot.clone(), "2".to_owned(), 0), 900_000_000);
-        // regressed counter should be skipped (0%)
-        cur.insert((slot.clone(), "1".to_owned(), 2), 100_000_000);
-        // +1500ms over 1000ms => clamped to 100%
-        cur.insert((slot.clone(), "1".to_owned(), 3), 1_700_000_000);
-
-        let util = compute_fdinfo_engine_util(&prev, &cur, 1_000_000_000.0);
-        let arr = util.get(&slot).expect("expected slot util");
-        assert!((arr[0] - 75.0).abs() < 0.01);
-        assert_eq!(arr[1], 0.0);
-        assert_eq!(arr[2], 0.0);
-        assert!((arr[3] - 100.0).abs() < 0.01);
+    #[test]
+    #[ignore = "manual live GPU sampling"]
+    fn live_gpu_series() {
+        use crate::collector::GpuSource;
+        let mut src = LinuxHardwareSource::new();
+        let mut processes = super::super::gpu::LinuxGpuSource::new(src.gpu_adapters());
+        for _ in 0..13 {
+            let start = Instant::now();
+            let rows = processes.sample();
+            let peak = rows.values().map(|r| r.util).fold(0f32, f32::max);
+            let elapsed = start.elapsed();
+            let hw = src.sample(&[]);
+            for g in hw.gpus {
+                println!(
+                    "{} {:?} {:.2} {:?} peak={peak:.2} scan={elapsed:?}",
+                    g.info.name, g.util_source, g.util, g.engines
+                );
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        }
     }
 
     fn write_sysfs(dir: &Path, entries: &[(&str, &str)]) {

@@ -99,7 +99,7 @@ Architecture: ${ARCH}
 Maintainer: PM-yanmao <48381226+PM-yanmao@users.noreply.github.com>
 Homepage: https://github.com/PM-yanmao/argus-linux
 Depends: libc6, libgcc-s1, libxkbcommon0, libxkbcommon-x11-0, libxcb1, hicolor-icon-theme
-Recommends: policykit-1 | pkexec, iw
+Recommends: policykit-1 | pkexec, iw, iproute2
 Description: Native system monitor and task manager
  Argus is a native desktop system monitor and task manager ported to Linux
  with a GPUI interface, hardware telemetry (CPU, memory, disks, network

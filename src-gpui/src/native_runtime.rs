@@ -180,6 +180,8 @@ pub enum HostEvent {
     LanguageChanged,
     Blur,
     Restored(RestoredInfo),
+    #[cfg(target_os = "linux")]
+    MinimizeMain,
     HotkeyChanged,
     ShowUpdate,
     /// The main window was closed while that exits Argus and takes these
@@ -238,6 +240,8 @@ impl HostEvent {
             Self::LanguageChanged => "argus-language",
             Self::Blur => "argus-blur",
             Self::Restored(_) => "argus-restored",
+            #[cfg(target_os = "linux")]
+            Self::MinimizeMain => "argus-minimize",
             Self::HotkeyChanged => "argus-hotkey-changed",
             Self::ShowUpdate => "argus-show-update",
             Self::CloseQuits(_) => "argus-close-quits",
@@ -442,6 +446,10 @@ impl HostServices {
             .then(|| NativeWindow { host: self.clone() })
     }
     pub fn emit(&self, event: HostEvent) {
+        #[cfg(target_os = "linux")]
+        if matches!(&event, HostEvent::Restored(_)) && crate::shell::tray::unpark() {
+            return;
+        }
         let mut queue = self.0.events.lock().unwrap();
         queue.retain(|queued| !event.dedup_matches(queued));
         queue.push_back(event);
@@ -468,6 +476,8 @@ impl HostServices {
     }
     pub fn exit(&self, code: i32) {
         self.0.exit.store(code, Ordering::Release);
+        #[cfg(target_os = "linux")]
+        crate::shell::tray::unpark();
         self.wake();
     }
     pub fn exit_code(&self) -> Option<i32> {
@@ -528,16 +538,16 @@ impl NativeWindow {
         {
             return Ok(unsafe { IsWindowVisible(self.hwnd()?).as_bool() });
         }
-        #[cfg(not(windows))]
-        Ok(true)
+        #[cfg(target_os = "linux")]
+        Ok(crate::shell::sampling_state(self.hwnd()?) != crate::sampler::WindowState::Hidden)
     }
     pub fn is_minimized(&self) -> Result<bool> {
         #[cfg(windows)]
         {
             return Ok(unsafe { IsIconic(self.hwnd()?).as_bool() });
         }
-        #[cfg(not(windows))]
-        Ok(false)
+        #[cfg(target_os = "linux")]
+        Ok(crate::shell::sampling_state(self.hwnd()?) == crate::sampler::WindowState::Minimized)
     }
 
     pub fn set_title(&self, title: &str) -> Result<()> {

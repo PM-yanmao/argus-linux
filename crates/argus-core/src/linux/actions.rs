@@ -208,6 +208,32 @@ fn apply_nice(pid: u32, nice: i32) -> Result<(), ActionError> {
     }
 }
 
+/// Automatic rules must never invoke the interactive elevation helper.
+pub fn apply_rule(
+    rule: &crate::rules::RuleActions,
+    pid: u32,
+    expected: ProcessBirthMs,
+) -> Result<crate::rules::RuleOutcome, ActionError> {
+    use crate::rules::RuleOutcome;
+    let _fd = checked_fd(pid, expected)?;
+    if rule.efficiency.is_some() || rule.memory_priority.is_some() {
+        return Err(ActionError::Refused);
+    }
+    if let Some(priority) = rule.priority {
+        apply_nice(pid, priority.nice())?;
+    }
+    if let Some(priority) = rule.io_priority {
+        crate::actions::set_io_priority(pid, expected, priority)?;
+    }
+    if let Some(change) = &rule.cores {
+        let limits = crate::actions::set_cores(pid, expected, change)?;
+        if !rule.kept(Some(&limits)) {
+            return Ok(RuleOutcome::Limited);
+        }
+    }
+    Ok(RuleOutcome::Applied)
+}
+
 pub fn set_nice(pid: u32, expected: ProcessBirthMs, nice: i32) -> Result<(), ActionError> {
     let _fd = checked_fd(pid, expected)?;
     let nice = nice.clamp(-20, 19);
@@ -254,7 +280,8 @@ pub fn set_io_priority(pid: u32, priority: IoPriority) -> Result<(), ActionError
         IoPriority::VeryLow => IOPRIO_CLASS_IDLE << IOPRIO_CLASS_SHIFT,
         IoPriority::Low => (IOPRIO_CLASS_BE << IOPRIO_CLASS_SHIFT) | 6,
         IoPriority::Normal => (IOPRIO_CLASS_BE << IOPRIO_CLASS_SHIFT) | 4,
-        IoPriority::High | IoPriority::Critical => return Err(ActionError::Refused),
+        IoPriority::High => IOPRIO_CLASS_BE << IOPRIO_CLASS_SHIFT,
+        IoPriority::Critical => 1 << IOPRIO_CLASS_SHIFT,
     };
     let rc = unsafe {
         libc::syscall(
@@ -284,6 +311,8 @@ pub fn get_io_priority(pid: u32) -> Option<IoPriority> {
     let data = (raw as i32) & ((1 << IOPRIO_CLASS_SHIFT) - 1);
     match class {
         IOPRIO_CLASS_IDLE => Some(IoPriority::VeryLow),
+        1 => Some(IoPriority::Critical),
+        IOPRIO_CLASS_BE if data < 4 => Some(IoPriority::High),
         IOPRIO_CLASS_BE if data >= 5 => Some(IoPriority::Low),
         _ => Some(IoPriority::Normal),
     }

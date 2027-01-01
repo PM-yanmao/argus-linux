@@ -156,9 +156,11 @@ fn is_staging(name: &str, file: &str) -> bool {
 mod tests {
     use super::{HELD_PATIENCE, create, is_staging, replace_waiting};
     use std::io::Write;
+    #[cfg(windows)]
     use std::os::windows::fs::OpenOptionsExt;
     use std::time::Duration;
 
+    #[cfg(windows)]
     #[test]
     fn a_file_another_program_holds_for_a_moment_is_still_replaced() {
         let directory = crate::test_dir::TestDir::new("staging-held");

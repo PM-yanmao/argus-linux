@@ -979,12 +979,29 @@ pub(super) fn unix_ms() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as i64)
 }
+#[cfg(target_os = "linux")]
+fn clock_ms(id: libc::clockid_t) -> Option<i64> {
+    let mut ts = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: clock_gettime writes one initialized timespec on success.
+    if unsafe { libc::clock_gettime(id, &mut ts) } != 0 {
+        return None;
+    }
+    Some(ts.tv_sec as i64 * 1000 + ts.tv_nsec as i64 / 1_000_000)
+}
+
 fn uptime_ms() -> i64 {
     #[cfg(windows)]
     {
         (unsafe { windows::Win32::System::SystemInformation::GetTickCount64() }) as i64
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        clock_ms(libc::CLOCK_BOOTTIME).unwrap_or(0)
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         0
     }
@@ -1001,7 +1018,11 @@ fn unbiased_ms() -> i64 {
             -1
         }
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        clock_ms(libc::CLOCK_MONOTONIC).unwrap_or(-1)
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         -1
     }

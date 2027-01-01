@@ -835,6 +835,12 @@ impl ServiceCatalog {
         Self
     }
     pub fn invalidate(&self, _name: &str) {}
+    pub fn delete(&self, name: &str) -> Result<(), crate::actions::ActionError> {
+        crate::linux::services::delete(name)
+    }
+    pub fn config_memory(&self) -> Option<crate::diagnostics::memory::Estimate> {
+        crate::linux::services::config_memory()
+    }
     pub fn list(&self) -> Result<Vec<ServiceInfo>, crate::actions::ActionError> {
         crate::linux::services::list()
     }

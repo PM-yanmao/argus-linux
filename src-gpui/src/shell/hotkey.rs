@@ -5,15 +5,21 @@
 //! Registration goes to the main window and runs on the main thread, which
 //! owns it; synchronous commands run there.
 
+#[cfg(windows)]
 use std::sync::OnceLock;
+#[cfg(windows)]
 use std::thread::ThreadId;
 use std::time::Duration;
 
+#[cfg(windows)]
 use windows::Win32::Foundation::{ERROR_HOTKEY_ALREADY_REGISTERED, HWND, LPARAM, LRESULT, WPARAM};
+#[cfg(windows)]
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     HOT_KEY_MODIFIERS, MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey,
 };
+#[cfg(windows)]
 use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
+#[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::WM_HOTKEY;
 
 use crate::hotkey::{Accelerator, HotkeyError, RegisterError, Registrar, Staged, parse};
@@ -27,9 +33,16 @@ const SUSPEND_LIMIT: Duration = Duration::from_secs(60);
 /// RegisterHotKey on the main window, from the thread that owns it.
 struct System<'a>(&'a Host);
 
+#[cfg(target_os = "linux")]
+#[path = "../linux/grab.rs"]
+mod grab;
+
+#[cfg(windows)]
 static MAIN_THREAD: OnceLock<ThreadId> = OnceLock::new();
+#[cfg(windows)]
 static APP: OnceLock<Host> = OnceLock::new();
 
+#[cfg(windows)]
 impl Registrar for System<'_> {
     fn register(&mut self, a: &Accelerator) -> Result<(), RegisterError> {
         debug_assert_eq!(MAIN_THREAD.get(), Some(&std::thread::current().id()));
@@ -56,18 +69,24 @@ impl Registrar for System<'_> {
     }
 }
 
+#[cfg(windows)]
 const HOTKEY_SUBCLASS: usize = 1;
 
 /// Takes WM_HOTKEY on the main window and registers the saved hotkey;
 /// called once from setup, on the main thread.
 pub fn init(app: &Host, window: &NativeWindow) {
-    let Ok(hwnd) = window.hwnd() else { return };
-    let hwnd = HWND(hwnd.0 as _);
-    let _ = MAIN_THREAD.set(std::thread::current().id());
-    let _ = APP.set(app.clone());
-    unsafe {
-        let _ = SetWindowSubclass(hwnd, Some(hotkey_proc), HOTKEY_SUBCLASS, 0);
+    #[cfg(windows)]
+    {
+        let Ok(hwnd) = window.hwnd() else { return };
+        let hwnd = HWND(hwnd.0 as _);
+        let _ = MAIN_THREAD.set(std::thread::current().id());
+        let _ = APP.set(app.clone());
+        unsafe {
+            let _ = SetWindowSubclass(hwnd, Some(hotkey_proc), HOTKEY_SUBCLASS, 0);
+        }
     }
+    #[cfg(target_os = "linux")]
+    let _ = window;
     let store = app.settings();
     let saved = store.get().hotkey;
     // A hand-written value reads the same from now on; it is written back
@@ -83,6 +102,7 @@ pub fn init(app: &Host, window: &NativeWindow) {
     }
 }
 
+#[cfg(windows)]
 unsafe extern "system" fn hotkey_proc(
     hwnd: HWND,
     msg: u32,
@@ -295,7 +315,7 @@ pub fn retry_failed(app: &Host) {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests {
     use super::saved_hotkey;
     use crate::settings::SettingsStore;

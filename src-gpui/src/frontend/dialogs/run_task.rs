@@ -409,6 +409,7 @@ impl Desktop {
 
         let identity_options = IDENTITIES
             .iter()
+            .take(if cfg!(target_os="linux") {3} else {IDENTITIES.len()})
             .map(|&k| identity_label(k))
             .collect::<Vec<_>>();
         let identity_select = self.select(
@@ -616,7 +617,7 @@ impl Desktop {
                                     ))
                                 })
                                 // 4. Enable all privileges checkbox
-                                .child(self.all_privileges_toggle(id, all_privileges, pending, cx))
+                                .when(!cfg!(target_os="linux"), |d| d.child(self.all_privileges_toggle(id, all_privileges, pending, cx)))
                                 // 5. Contextual hint / error strip
                                 .child(
                                     div()
@@ -864,7 +865,8 @@ impl Desktop {
                             }),
                     ),
             )
-            // Password row
+            // Linux authentication is handled entirely by the polkit agent.
+            .when(!cfg!(target_os="linux"), |d| d
             .child(
                 div()
                     .flex()
@@ -970,7 +972,7 @@ impl Desktop {
                             .child(label("tasks.administrator"))
                             .child(icon("ShieldIcon", p.muted).size(px(14.))),
                     ),
-            )
+            ))
     }
 
     fn all_privileges_toggle(

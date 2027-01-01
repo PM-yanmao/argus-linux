@@ -1,9 +1,41 @@
-//! Linux stub for Win32 activation / topmost / cloak checks.
+//! Plasma Wayland and X11 keep-above requests.
 
 pub(crate) fn install(_hwnd: isize) {}
 pub(crate) fn focus(_hwnd: isize) {}
-pub(crate) fn keep_on_top(_hwnd: isize, _on: bool) -> Result<(), std::io::Error> {
-    Ok(())
+pub(crate) fn keep_on_top(hwnd: isize, on: bool) -> Result<(), std::io::Error> {
+    use std::io::Error;
+    if hwnd == -1 {
+        return argus_core::linux::windows::plasma_top(on);
+    }
+    use x11rb::{
+        connection::Connection,
+        protocol::xproto::{ClientMessageEvent, ConnectionExt, EventMask},
+    };
+    let window = u32::try_from(hwnd).map_err(|_| Error::from(std::io::ErrorKind::Unsupported))?;
+    let (conn, screen) = x11rb::connect(None).map_err(Error::other)?;
+    let atom = |name: &[u8]| -> std::io::Result<u32> {
+        Ok(conn
+            .intern_atom(false, name)
+            .map_err(Error::other)?
+            .reply()
+            .map_err(Error::other)?
+            .atom)
+    };
+    let event = ClientMessageEvent::new(
+        32,
+        window,
+        atom(b"_NET_WM_STATE")?,
+        [u32::from(on), atom(b"_NET_WM_STATE_ABOVE")?, 0, 1, 0],
+    );
+    conn.send_event(
+        false,
+        conn.setup().roots[screen].root,
+        EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY,
+        event,
+    )
+    .map_err(Error::other)?
+    .check()
+    .map_err(Error::other)
 }
 pub(crate) fn cloaked(_hwnd: isize) -> bool {
     false

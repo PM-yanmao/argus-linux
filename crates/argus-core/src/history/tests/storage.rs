@@ -7,11 +7,21 @@ use super::*;
 fn write_failures_are_told_by_their_cause() {
     let kind = |code| WriteFailure::of(&io::Error::from_raw_os_error(code));
     // Access denied, a write-protected medium, a full disk.
-    assert_eq!(kind(5), WriteFailure::Denied);
-    assert_eq!(kind(19), WriteFailure::Denied);
-    assert_eq!(kind(112), WriteFailure::Full);
-    assert_eq!(kind(39), WriteFailure::Full);
-    assert_eq!(kind(32), WriteFailure::Other);
+    #[cfg(target_os = "linux")]
+    let [denied, readonly, full, quota, other] = [
+        libc::EACCES,
+        libc::EROFS,
+        libc::ENOSPC,
+        libc::EDQUOT,
+        libc::EIO,
+    ];
+    #[cfg(not(target_os = "linux"))]
+    let [denied, readonly, full, quota, other] = [5, 19, 112, 39, 32];
+    assert_eq!(kind(denied), WriteFailure::Denied);
+    assert_eq!(kind(readonly), WriteFailure::Denied);
+    assert_eq!(kind(full), WriteFailure::Full);
+    assert_eq!(kind(quota), WriteFailure::Full);
+    assert_eq!(kind(other), WriteFailure::Other);
     assert_eq!(
         WriteFailure::of(&io::ErrorKind::PermissionDenied.into()),
         WriteFailure::Denied
@@ -21,7 +31,7 @@ fn write_failures_are_told_by_their_cause() {
 #[test]
 fn a_recorder_tells_failures_from_the_second_in_a_row_until_it_writes() {
     let dir = temp_dir("write-failure");
-    let denied = io::Error::from_raw_os_error(5);
+    let denied = io::Error::from(io::ErrorKind::PermissionDenied);
     let mut rec = HistoryRecorder::new(dir.clone());
     let before = write_failures_begun();
     // One failure may be a brief lock: the retry comes five seconds later.
@@ -34,7 +44,7 @@ fn a_recorder_tells_failures_from_the_second_in_a_row_until_it_writes() {
     // Failing on tells nothing new; a change of cause only changes the kind.
     // Other tests' recorders move the counts too, so only growth is checked.
     let changed = write_failures_changed();
-    rec.note_io_failure(&io::Error::from_raw_os_error(112));
+    rec.note_io_failure(&io::Error::from(io::ErrorKind::StorageFull));
     assert_eq!(write_failure(&dir), Some(WriteFailure::Full));
     assert!(write_failures_changed() > changed);
     let changed = write_failures_changed();

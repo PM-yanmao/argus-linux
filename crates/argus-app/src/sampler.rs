@@ -786,7 +786,7 @@ impl Sampler {
     #[cfg(target_os = "linux")]
     pub fn spawn(
         make_collector: impl FnOnce() -> argus_core::Collector + Send + 'static,
-        _rules: std::sync::Arc<argus_service::RuleRunner>,
+        rules: std::sync::Arc<argus_service::RuleRunner>,
     ) -> Self {
         let (tx, rx) = mpsc::channel::<Control>();
         std::thread::Builder::new()
@@ -893,6 +893,7 @@ impl Sampler {
 
                     collector.set_background(state != WindowState::Shown);
                     let snapshot = collector.sample();
+                    rules.observe(&snapshot.processes, &snapshot.hardware.cpu);
                     if let Some(rec) = &mut history_rec {
                         let _ = rec.record(&snapshot);
                     }

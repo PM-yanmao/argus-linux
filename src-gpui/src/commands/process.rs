@@ -55,6 +55,28 @@ pub fn open_user_accounts(app: &Host) -> Result<(), crate::tasks::TaskError> {
                 h as usize
             }
         });
+    #[cfg(target_os = "linux")]
+    {
+        let kde = std::env::var("XDG_CURRENT_DESKTOP")
+            .unwrap_or_default()
+            .contains("KDE");
+        let mut choices = [
+            "gnome-control-center user-accounts",
+            "systemsettings kcm_users",
+            "mate-users-admin",
+        ];
+        if kde {
+            choices.swap(0, 1);
+        }
+        for command in choices {
+            match crate::tasks::launch(owner, command.into(), false) {
+                Err(e) if e.kind == crate::tasks::ErrorKind::NotFound => continue,
+                result => return result,
+            }
+        }
+        return crate::tasks::launch(owner, "users-admin".into(), false);
+    }
+    #[cfg(not(target_os = "linux"))]
     crate::tasks::launch(
         owner,
         "control.exe /name Microsoft.UserAccounts".into(),

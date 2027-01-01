@@ -49,7 +49,10 @@ fn extract_ico_png(target_size: u16) -> Option<&'static [u8]> {
             ICON_ICO[base + 14],
             ICON_ICO[base + 15],
         ]) as usize;
-        if off.checked_add(len).is_some_and(|end| end <= ICON_ICO.len()) {
+        if off
+            .checked_add(len)
+            .is_some_and(|end| end <= ICON_ICO.len())
+        {
             let slice = &ICON_ICO[off..off + len];
             if slice.starts_with(b"\x89PNG\r\n\x1a\n") {
                 return Some(slice);
@@ -199,13 +202,66 @@ struct TrayHandle {
 }
 
 enum TrayMsg {
+    Visibility(bool),
     Tooltip(String),
+    Chart(Option<(Vec<u8>, String)>),
     LanguageChanged,
     Shutdown,
 }
 
 static TRAY: OnceLock<Mutex<Option<TrayHandle>>> = OnceLock::new();
 static RUNNING: AtomicBool = AtomicBool::new(false);
+
+#[derive(Default)]
+struct Residency {
+    ready: bool,
+    wake: Option<smol::channel::Sender<()>>,
+}
+impl Residency {
+    fn park(&mut self) -> Option<smol::channel::Receiver<()>> {
+        if !self.ready || self.wake.is_some() {
+            return None;
+        }
+        let (tx, rx) = smol::channel::bounded(1);
+        self.wake = Some(tx);
+        Some(rx)
+    }
+    fn unpark(&mut self) -> bool {
+        self.wake.take().is_some_and(|tx| tx.try_send(()).is_ok())
+    }
+    fn available(&mut self, ready: bool) {
+        self.ready = ready;
+        if !ready {
+            self.unpark();
+        }
+    }
+}
+static RESIDENT: Mutex<Residency> = Mutex::new(Residency {
+    ready: false,
+    wake: None,
+});
+pub(crate) fn park() -> Option<smol::channel::Receiver<()>> {
+    RESIDENT.lock().unwrap().park()
+}
+pub(crate) fn unpark() -> bool {
+    RESIDENT.lock().unwrap().unpark()
+}
+
+#[test]
+fn tray_lifecycle() {
+    let mut tray = Residency::default();
+    assert!(tray.park().is_none());
+    tray.available(true);
+    let first = tray.park().unwrap();
+    assert!(tray.park().is_none());
+    assert!(tray.unpark());
+    assert!(first.try_recv().is_ok());
+    assert!(!tray.unpark());
+    let second = tray.park().unwrap();
+    tray.available(false);
+    assert!(second.try_recv().is_ok());
+    assert!(tray.park().is_none());
+}
 
 fn tray_slot() -> &'static Mutex<Option<TrayHandle>> {
     TRAY.get_or_init(|| Mutex::new(None))
@@ -228,8 +284,53 @@ pub(crate) fn start(host: &Host) {
         .name("argus-linux-tray".into())
         .spawn(move || {
             smol::block_on(run_tray(host, rx));
+            RESIDENT.lock().unwrap().available(false);
             RUNNING.store(false, Ordering::SeqCst);
         });
+}
+
+// StatusNotifierItem accepts ARGB pixels in network byte order.
+type Chart = (Vec<u8>, String);
+static CHART: Mutex<Option<Chart>> = Mutex::new(None);
+
+pub(super) fn chart(groups: &[super::TaskbarGroup]) {
+    let slot = tray_slot().lock().unwrap();
+    let Some(handle) = slot.as_ref() else { return };
+    let mut pixels = [255u8, 25, 32, 46].repeat(32 * 32);
+    let mut labels = Vec::new();
+    for (index, group) in groups.iter().enumerate() {
+        labels.extend(
+            group
+                .cells
+                .iter()
+                .map(|c| format!("{} {}", c.label, c.value)),
+        );
+        if index >= 3 {
+            continue;
+        }
+        let color = [
+            [255, 68, 211, 255],
+            [255, 129, 228, 149],
+            [255, 255, 188, 83],
+        ][index];
+        for (offset, v) in group.history.iter().rev().take(32).enumerate() {
+            if !v.is_finite() {
+                continue;
+            }
+            let y = 29 - (v.clamp(0., 1.) * 27.).round() as usize;
+            for row in y..y + 3 {
+                let i = 4 * (row * 32 + 31 - offset);
+                pixels[i..i + 4].copy_from_slice(&color);
+            }
+        }
+    }
+    let data = (!labels.is_empty()).then(|| {
+        if !groups.iter().take(3).any(|g| !g.history.is_empty()) {
+            pixels.clear();
+        }
+        (pixels, labels.join(" · "))
+    });
+    let _ = handle.tx.try_send(TrayMsg::Chart(data));
 }
 
 pub(crate) fn update_reading(snapshot: &Snapshot) {
@@ -260,6 +361,15 @@ pub(crate) fn refresh_language() {
     let slot = tray_slot().lock().unwrap();
     if let Some(handle) = slot.as_ref() {
         let _ = handle.tx.try_send(TrayMsg::LanguageChanged);
+    }
+}
+
+pub(crate) fn visibility_changed(visible: bool) {
+    if let Some(handle) = tray_slot().lock().unwrap().as_ref() {
+        let _ = handle.tx.try_send(TrayMsg::Visibility(visible));
+    }
+    if !visible {
+        unpark();
     }
 }
 
@@ -313,7 +423,11 @@ impl StatusNotifierItem {
 
     #[zbus(property)]
     fn status(&self) -> &'static str {
-        "Active"
+        if self.shared.host.settings().get().tray_visible {
+            "Active"
+        } else {
+            "Passive"
+        }
     }
 
     #[zbus(property)]
@@ -323,11 +437,25 @@ impl StatusNotifierItem {
 
     #[zbus(property)]
     fn icon_name(&self) -> &'static str {
-        APP_ID
+        if CHART
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|c| !c.0.is_empty())
+        {
+            ""
+        } else {
+            APP_ID
+        }
     }
 
     #[zbus(property)]
     fn icon_pixmap(&self) -> Vec<(i32, i32, Vec<u8>)> {
+        if let Some((pixels, _)) = CHART.lock().unwrap().as_ref()
+            && !pixels.is_empty()
+        {
+            return vec![(32, 32, pixels.clone())];
+        }
         self.shared.pixmap.clone()
     }
 
@@ -397,7 +525,10 @@ struct DbusMenu {
 impl DbusMenu {
     fn item_open() -> MenuItem {
         let mut props: HashMap<String, OwnedValue> = HashMap::new();
-        props.insert("label".into(), Value::from(label_open()).try_into().unwrap());
+        props.insert(
+            "label".into(),
+            Value::from(label_open()).try_into().unwrap(),
+        );
         props.insert("enabled".into(), Value::from(true).try_into().unwrap());
         props.insert("visible".into(), Value::from(true).try_into().unwrap());
         (1, props, Vec::new())
@@ -412,7 +543,10 @@ impl DbusMenu {
 
     fn item_quit() -> MenuItem {
         let mut props: HashMap<String, OwnedValue> = HashMap::new();
-        props.insert("label".into(), Value::from(label_quit()).try_into().unwrap());
+        props.insert(
+            "label".into(),
+            Value::from(label_quit()).try_into().unwrap(),
+        );
         props.insert("enabled".into(), Value::from(true).try_into().unwrap());
         props.insert("visible".into(), Value::from(true).try_into().unwrap());
         (3, props, Vec::new())
@@ -516,7 +650,6 @@ impl DbusMenu {
             }
             3 => {
                 self.shared.host.exit(0);
-                std::process::exit(0);
             }
             _ => {}
         }
@@ -532,6 +665,66 @@ impl DbusMenu {
         revision: u32,
         parent: i32,
     ) -> zbus::Result<()>;
+}
+
+const WATCHER_NAME: &str = "org.kde.StatusNotifierWatcher";
+const WATCHER_IFACE: &str = "org.kde.StatusNotifierWatcher";
+const WATCHER_PATHS: [&str; 2] = ["/StatusNotifierWatcher", "/org/kde/StatusNotifierWatcher"];
+
+async fn register(conn: &zbus::Connection, unique_name: &str, registered: bool) -> bool {
+    for path in WATCHER_PATHS {
+        let Ok(reply) = conn
+            .call_method(
+                Some(WATCHER_NAME),
+                path,
+                Some("org.freedesktop.DBus.Properties"),
+                "Get",
+                &(WATCHER_IFACE, "IsStatusNotifierHostRegistered"),
+            )
+            .await
+        else {
+            continue;
+        };
+
+        let body = reply.body();
+        let Ok(zbus::zvariant::Value::Bool(true)) = body.deserialize() else {
+            continue;
+        };
+        if registered {
+            return true;
+        }
+
+        if conn
+            .call_method(
+                Some(WATCHER_NAME),
+                path,
+                Some(WATCHER_IFACE),
+                "RegisterStatusNotifierItem",
+                &unique_name,
+            )
+            .await
+            .is_ok()
+        {
+            return true;
+        }
+    }
+
+    false
+}
+
+async fn watcher_owner(conn: &zbus::Connection) -> Option<String> {
+    let reply = conn
+        .call_method(
+            Some("org.freedesktop.DBus"),
+            "/org/freedesktop/DBus",
+            Some("org.freedesktop.DBus"),
+            "GetNameOwner",
+            &WATCHER_NAME,
+        )
+        .await
+        .ok()?;
+
+    reply.body().deserialize().ok()
 }
 
 async fn run_tray(host: Host, rx: smol::channel::Receiver<TrayMsg>) {
@@ -574,30 +767,56 @@ async fn run_tray(host: Host, rx: smol::channel::Receiver<TrayMsg>) {
         return;
     }
 
-    let registered = conn
-        .call_method(
-            Some("org.kde.StatusNotifierWatcher"),
-            "/StatusNotifierWatcher",
-            Some("org.kde.StatusNotifierWatcher"),
-            "RegisterStatusNotifierItem",
-            &(unique_name.as_str(),),
-        )
-        .await;
-    if registered.is_err() {
-        let _ = conn
-            .call_method(
-                Some("org.kde.StatusNotifierWatcher"),
-                "/org/kde/StatusNotifierWatcher",
-                Some("org.kde.StatusNotifierWatcher"),
-                "RegisterStatusNotifierItem",
-                &(unique_name.as_str(),),
-            )
-            .await;
-    }
-
-    while let Ok(msg) = rx.recv().await {
+    let mut owner = None;
+    let mut poll = Instant::now();
+    loop {
+        if Instant::now() >= poll {
+            let current = watcher_owner(&conn).await;
+            let ready = current.is_some() && register(&conn, &unique_name, current == owner).await;
+            RESIDENT.lock().unwrap().available(ready);
+            owner = if ready { current } else { None };
+            poll = Instant::now() + Duration::from_secs(3);
+        }
+        let Some(msg) = smol::future::race(async { Some(rx.recv().await) }, async {
+            smol::Timer::at(poll).await;
+            None
+        })
+        .await
+        else {
+            continue;
+        };
+        let Ok(msg) = msg else { break };
         match msg {
+            TrayMsg::Visibility(visible) => {
+                if let Ok(iface) = conn
+                    .object_server()
+                    .interface::<_, StatusNotifierItem>("/StatusNotifierItem")
+                    .await
+                {
+                    let _ = StatusNotifierItem::new_status(
+                        iface.signal_emitter(),
+                        if visible { "Active" } else { "Passive" },
+                    )
+                    .await;
+                }
+            }
+            TrayMsg::Chart(data) => {
+                *CHART.lock().unwrap() = data;
+                if let Ok(iface) = conn
+                    .object_server()
+                    .interface::<_, StatusNotifierItem>("/StatusNotifierItem")
+                    .await
+                {
+                    let _ = StatusNotifierItem::new_icon(iface.signal_emitter()).await;
+                }
+            }
             TrayMsg::Tooltip(text) => {
+                let text = CHART
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .map(|c| c.1.clone())
+                    .unwrap_or(text);
                 *shared.tooltip.lock().unwrap() = text;
                 if let Ok(iface) = conn
                     .object_server()

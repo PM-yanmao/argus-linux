@@ -274,6 +274,10 @@ impl Desktop {
             "settings.update.auto.desc",
             vec![auto],
         ));
+        if cfg!(target_os = "linux") {
+            // Linux checks the stable GitHub release directly.
+            return;
+        }
         let notify = self.setting_toggle(
             "updateNotify",
             "settings.update.notify.title",

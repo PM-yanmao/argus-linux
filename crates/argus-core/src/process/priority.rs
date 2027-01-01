@@ -50,7 +50,7 @@ impl IoPriority {
 
     /// Whether a user may set it.
     pub fn settable(self) -> bool {
-        matches!(self, Self::VeryLow | Self::Low | Self::Normal)
+        cfg!(target_os="linux") || matches!(self, Self::VeryLow | Self::Low | Self::Normal)
     }
 
     pub const fn as_str(self) -> &'static str {

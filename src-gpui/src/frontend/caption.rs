@@ -114,8 +114,22 @@ impl Desktop {
         div()
             .flex()
             .h(px(BUTTON_HEIGHT))
-            .when(!cfg!(target_os = "linux"), |d| d.child(keep))
-            .children(window_buttons(window, cx))
+            .when(
+                !cfg!(target_os = "linux")
+                    || self.host.hwnd().is_some_and(|h| {
+                        #[cfg(target_os = "linux")]
+                        {
+                            h > 0
+                        }
+                        #[cfg(not(target_os = "linux"))]
+                        {
+                            let _ = h;
+                            true
+                        }
+                    }),
+                |d| d.child(keep),
+            )
+            .children(buttons_for(window, cx, Some(self.host.clone())))
     }
 }
 
@@ -151,6 +165,10 @@ fn caption_button(id: &'static str, (hover, press, hover_ink): Colors, cx: &App)
 /// caption roles: the secondary fill, and Windows red under a white glyph
 /// for close.
 pub(super) fn window_buttons(window: &Window, cx: &App) -> Vec<Stateful<Div>> {
+    buttons_for(window, cx, None)
+}
+
+fn buttons_for(window: &Window, cx: &App, _main: Option<Host>) -> Vec<Stateful<Div>> {
     let theme = cx.theme();
     let close = (theme.danger, theme.danger_active, theme.danger_foreground);
     let (size, glyph) = if window.is_maximized() {
@@ -169,11 +187,11 @@ pub(super) fn window_buttons(window: &Window, cx: &App) -> Vec<Stateful<Div>> {
             client_btn("minimize", IconName::WindowMinimize, plain(cx))
                 .on_click(|_, window, _| window.minimize_window()),
             client_btn(size, glyph, plain(cx)).on_click(|_, window, _| window.zoom_window()),
-            client_btn("close", IconName::WindowClose, close).on_click(|_, window, cx| {
-                let last = cx.windows().len() <= 1;
-                window.remove_window();
-                if last {
-                    cx.quit();
+            client_btn("close", IconName::WindowClose, close).on_click(move |_, window, _| {
+                if let Some(host) = &_main {
+                    crate::shell::hide_main(host);
+                } else {
+                    window.remove_window();
                 }
             }),
         ]

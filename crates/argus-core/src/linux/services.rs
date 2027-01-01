@@ -1,6 +1,9 @@
 //! Linux systemd service enumeration and control (with graceful empty fallback
 //! when systemd is absent, e.g. inside containers or sandboxes).
 
+mod managed;
+pub use managed::{can_delete, delete, run as run_service_action};
+
 use std::collections::HashMap;
 use std::fs;
 use std::process::Command;
@@ -34,7 +37,9 @@ fn invalidate_caches(include_unit_files: bool) {
 }
 
 fn valid_unit_name(name: &str) -> bool {
-    !name.is_empty()
+    name.ends_with(".service")
+        && name.len() > ".service".len()
+        && !name.starts_with('-')
         && name.len() <= 256
         && name
             .bytes()
@@ -49,7 +54,7 @@ pub fn parse_unit_files(text: &str) -> HashMap<String, &'static str> {
         let Some(state) = parts.next() else { continue };
         let start_type = match state {
             "enabled" | "enabled-runtime" => "auto",
-            "disabled" | "masked" | "masked-runtime" => "disabled",
+            "masked" | "masked-runtime" => "disabled",
             _ => "manual",
         };
         map.insert(unit.to_owned(), start_type);
@@ -139,6 +144,39 @@ fn cgroup_service_pids() -> HashMap<String, u32> {
     map
 }
 
+pub(crate) fn config_memory() -> Option<crate::diagnostics::memory::Estimate> {
+    use crate::diagnostics::memory::Estimate;
+    let cache = SERVICES_CACHE.get()?.try_lock().ok()?;
+    let (_, list) = cache.as_ref()?;
+    let mut size = Estimate::vector(list);
+    for s in list {
+        size.bytes += s.name.capacity() + s.display_name.capacity();
+        size.bytes += [&s.description, &s.path, &s.account]
+            .into_iter()
+            .flatten()
+            .map(|v| v.len())
+            .sum::<usize>();
+    }
+    Some(size)
+}
+
+fn unit_details() -> HashMap<String, super::service_details::UnitDetails> {
+    Command::new("systemctl")
+        .args([
+            "show",
+            "--all",
+            "--no-pager",
+            "--property=Id,MainPID,User,DynamicUser,LoadState,ExecStart",
+            "--",
+            "*.service",
+        ])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| super::service_details::parse_show(&String::from_utf8_lossy(&o.stdout)))
+        .unwrap_or_default()
+}
+
 pub fn list() -> Result<Vec<ServiceInfo>, ActionError> {
     let now = Instant::now();
     let services_cache = SERVICES_CACHE.get_or_init(|| Mutex::new(None));
@@ -150,7 +188,14 @@ pub fn list() -> Result<Vec<ServiceInfo>, ActionError> {
     }
 
     let Ok(units_out) = Command::new("systemctl")
-        .args(["--no-pager", "--plain", "--no-legend", "list-units", "--type=service", "--all"])
+        .args([
+            "--no-pager",
+            "--plain",
+            "--no-legend",
+            "list-units",
+            "--type=service",
+            "--all",
+        ])
         .output()
     else {
         return Ok(Vec::new());
@@ -160,20 +205,23 @@ pub fn list() -> Result<Vec<ServiceInfo>, ActionError> {
     }
 
     let unit_files_cache = UNIT_FILES_CACHE.get_or_init(|| Mutex::new(None));
-    let cached_start_types = unit_files_cache
-        .lock()
-        .ok()
-        .and_then(|guard| {
-            guard
-                .as_ref()
-                .filter(|(at, _)| now.saturating_duration_since(*at) < UNIT_FILES_TTL)
-                .map(|(_, map)| map.clone())
-        });
+    let cached_start_types = unit_files_cache.lock().ok().and_then(|guard| {
+        guard
+            .as_ref()
+            .filter(|(at, _)| now.saturating_duration_since(*at) < UNIT_FILES_TTL)
+            .map(|(_, map)| map.clone())
+    });
     let start_types = match cached_start_types {
         Some(map) => map,
         None => {
             let map = Command::new("systemctl")
-                .args(["--no-pager", "--plain", "--no-legend", "list-unit-files", "--type=service"])
+                .args([
+                    "--no-pager",
+                    "--plain",
+                    "--no-legend",
+                    "list-unit-files",
+                    "--type=service",
+                ])
                 .output()
                 .ok()
                 .filter(|o| o.status.success())
@@ -186,9 +234,64 @@ pub fn list() -> Result<Vec<ServiceInfo>, ActionError> {
         }
     };
 
-    let pids = cgroup_service_pids();
+    let mut details = unit_details();
+    let pids = if details.is_empty() {
+        cgroup_service_pids()
+    } else {
+        HashMap::new()
+    };
     let text = String::from_utf8_lossy(&units_out.stdout);
-    let list = parse_list_units(&text, &start_types, &pids);
+    let mut list = parse_list_units(&text, &start_types, &pids);
+    // Inactive units may have been garbage-collected by the manager.
+    let loaded: std::collections::HashSet<_> = list.iter().map(|s| s.name.clone()).collect();
+    let mut extra: Vec<_> = start_types
+        .keys()
+        .filter(|name| {
+            !loaded.contains(*name)
+                && valid_unit_name(name)
+                && !name.contains('@')
+                && (managed::delayed(name) || managed::can_delete(name))
+        })
+        .collect();
+    extra.sort();
+    for name in extra {
+        list.extend(parse_list_units(
+            &format!("{name} loaded inactive dead"),
+            &start_types,
+            &pids,
+        ));
+    }
+    let users = super::process::load_passwd_users();
+    for service in &mut list {
+        if service.start_type == Some("manual") && managed::enabled_timer(&service.name) {
+            service.start_type = Some("autoDelayed");
+        }
+        if let Some(info) = details.remove(&service.name) {
+            if service.state == "running" {
+                service.pid = info.pid;
+            }
+            service.path = info.path.map(Arc::from);
+            service.account = info.account.map(Arc::from);
+        }
+        if service.pid == 0 {
+            continue;
+        }
+        use std::os::unix::fs::MetadataExt;
+        let dir = std::path::PathBuf::from(format!("/proc/{}", service.pid));
+        service.path = std::fs::read_link(dir.join("exe"))
+            .ok()
+            .map(|path| path.to_string_lossy().into_owned().into())
+            .or_else(|| service.path.take());
+        service.account = std::fs::metadata(dir)
+            .ok()
+            .map(|m| {
+                users
+                    .get(&m.uid())
+                    .cloned()
+                    .unwrap_or_else(|| m.uid().to_string().into())
+            })
+            .or_else(|| service.account.take());
+    }
     if let Ok(mut guard) = services_cache.lock() {
         *guard = Some((now, list.clone()));
     }
@@ -230,7 +333,9 @@ fn run_systemctl(args: &[&str]) -> Result<(), ActionError> {
             if matches!(pk_out.status.code(), Some(126 | 127)) {
                 return Err(ActionError::AccessDenied);
             }
-            return Err(map_systemctl_error(&String::from_utf8_lossy(&pk_out.stderr)));
+            return Err(map_systemctl_error(&String::from_utf8_lossy(
+                &pk_out.stderr,
+            )));
         }
     }
     Err(err)
@@ -245,7 +350,7 @@ pub fn control(name: &str, action: ServiceAction) -> Result<(), ActionError> {
         ServiceAction::Stop => "stop",
         ServiceAction::Restart => "restart",
     };
-    let res = run_systemctl(&[verb, name]);
+    let res = run_systemctl(&[verb, "--", name]);
     if res.is_ok() {
         invalidate_caches(false);
     }
@@ -256,20 +361,109 @@ pub fn set_start_type(name: &str, start_type: StartType) -> Result<(), ActionErr
     if !valid_unit_name(name) {
         return Err(ActionError::Refused);
     }
-    let verb = match start_type {
-        StartType::Auto | StartType::AutoDelayed => "enable",
-        StartType::Disabled | StartType::Manual => "disable",
-    };
-    let res = run_systemctl(&[verb, name]);
-    if res.is_ok() {
+    if start_type == StartType::AutoDelayed || managed::delayed(name) {
+        return managed::change(name, start_type);
+    }
+    let (verb, expected) = start_change(start_type)?;
+    let current = unit_file_state(name)?;
+    if current == expected {
+        return Ok(());
+    }
+    let masked = matches!(current.as_str(), "masked" | "masked-runtime");
+    let runtime = current == "masked-runtime";
+    if masked && start_type != StartType::Disabled {
+        if runtime {
+            run_systemctl(&["unmask", "--runtime", "--", name])?;
+        } else {
+            run_systemctl(&["unmask", "--", name])?;
+        }
         invalidate_caches(true);
     }
-    res
+    let result = (|| {
+        if masked && unit_file_state(name)? == expected {
+            return Ok(());
+        }
+        run_systemctl(&[verb, "--", name])?;
+        if unit_file_state(name)? == expected {
+            Ok(())
+        } else {
+            Err(ActionError::Failed)
+        }
+    })();
+    if result.is_err() && masked && start_type != StartType::Disabled {
+        // Unmask and enable/disable are separate systemd operations.
+        let restored = if runtime {
+            run_systemctl(&["mask", "--runtime", "--", name])
+        } else {
+            run_systemctl(&["mask", "--", name])
+        };
+        if restored.is_err() {
+            crate::diagnostics::warn("service start mode", "previous mask could not be restored");
+        }
+    }
+    invalidate_caches(true);
+    result
+}
+
+fn start_change(kind: StartType) -> Result<(&'static str, &'static str), ActionError> {
+    match kind {
+        StartType::Auto => Ok(("enable", "enabled")),
+        StartType::Manual => Ok(("disable", "disabled")),
+        StartType::Disabled => Ok(("mask", "masked")),
+        StartType::AutoDelayed => Err(ActionError::UnsupportedPlatform),
+    }
+}
+
+fn unit_file_state(name: &str) -> Result<String, ActionError> {
+    let out = Command::new("systemctl")
+        .args(["is-enabled", "--", name])
+        .output()
+        .map_err(|_| ActionError::Failed)?;
+    let state = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    match state.as_str() {
+        "" | "not-found" => Err(ActionError::NotFound),
+        "enabled" | "disabled" | "enabled-runtime" | "masked" | "masked-runtime" => Ok(state),
+        _ => Err(ActionError::UnsupportedPlatform),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn start_modes_are_distinct() {
+        assert!(!valid_unit_name("--force.service"));
+        assert!(!valid_unit_name("other.socket"));
+        assert_eq!(
+            start_change(StartType::Manual).unwrap(),
+            ("disable", "disabled")
+        );
+        assert_eq!(
+            start_change(StartType::Disabled).unwrap(),
+            ("mask", "masked")
+        );
+        assert!(start_change(StartType::AutoDelayed).is_err());
+        assert_eq!(
+            parse_unit_files("demo.service masked -")["demo.service"],
+            "disabled"
+        );
+    }
+
+    #[test]
+    #[ignore = "requires a running systemd system manager"]
+    fn live_system_services() {
+        let list = list().unwrap();
+        assert!(
+            list.iter()
+                .any(|s| s.pid > 0 && s.account.is_some() && s.path.is_some())
+        );
+        assert!(
+            list.iter()
+                .any(|s| s.state == "stopped" && s.path.is_some() && s.account.is_some())
+        );
+        assert_eq!(config_memory().unwrap().count, list.len());
+    }
 
     #[test]
     fn parses_systemctl_units_and_files() {
@@ -280,7 +474,7 @@ dbus-broker.service static -
 ";
         let files = parse_unit_files(unit_files);
         assert_eq!(files.get("NetworkManager.service"), Some(&"auto"));
-        assert_eq!(files.get("cups.service"), Some(&"disabled"));
+        assert_eq!(files.get("cups.service"), Some(&"manual"));
         assert_eq!(files.get("dbus-broker.service"), Some(&"manual"));
 
         let units = "\
@@ -296,6 +490,6 @@ cups.service loaded inactive dead CUPS Scheduler
         assert_eq!(parsed[0].start_type, Some("auto"));
         assert_eq!(parsed[0].pid, 912);
         assert_eq!(parsed[1].state, "stopped");
-        assert_eq!(parsed[1].start_type, Some("disabled"));
+        assert_eq!(parsed[1].start_type, Some("manual"));
     }
 }

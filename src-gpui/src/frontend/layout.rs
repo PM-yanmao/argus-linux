@@ -766,11 +766,8 @@ impl Desktop {
                 }
             });
         for (index, (page, glyph)) in PAGES.iter().enumerate() {
-            // Components (on Windows), Settings and About sit apart at the end.
-            #[cfg(not(target_os = "linux"))]
+            // Components, Settings and About sit apart at the end.
             let split = *page == Page::Components;
-            #[cfg(target_os = "linux")]
-            let split = *page == Page::Settings;
             if split {
                 items = items.child(div().flex_1());
             }
@@ -1171,7 +1168,12 @@ impl Desktop {
                 d.child(controls)
                     .child(div().w(px(1.)).h(px(20.)).mx_1().bg(p.stroke))
             })
-            .when(!cfg!(target_os = "linux"), |d| {
+            .when({
+                #[cfg(target_os = "linux")]
+                { crate::window_picker::available() }
+                #[cfg(not(target_os = "linux"))]
+                { true }
+            }, |d| {
                 d.child(self.window_picker_button(cx))
             })
             .child(self.more_button(cx))
@@ -1356,12 +1358,15 @@ impl Desktop {
         let p = self.nav.palette;
         let active = self.process.picking_window;
         let title = label("shell.pickWindow.label");
+        #[cfg(not(target_os = "linux"))]
         let tip = format!("{title}\n{}", label("shell.pickWindow.hint"));
+        #[cfg(target_os = "linux")]
+        let tip = title.clone();
         div()
             .relative()
             .flex_shrink_0()
             .capture_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, _, cx| {
-                if event.button == MouseButton::Left {
+                if event.button == MouseButton::Left && (!cfg!(target_os = "linux") || this.options.fixture.is_some()) {
                     this.begin_window_pick(cx);
                 }
             }))
@@ -1371,6 +1376,10 @@ impl Desktop {
                     .accessibility_label(title)
                     .tooltip(move |window, cx| widgets::tooltip(tip.clone(), window, cx))
                     .on_click(cx.listener(|this, _, window, cx| {
+                        if cfg!(target_os = "linux") && this.options.fixture.is_none() {
+                            this.begin_window_pick(cx);
+                            return;
+                        }
                         if this.options.fixture.is_some() && this.process.picking_window {
                             this.window_picked(
                                 &crate::native_runtime::WindowPickOutcome::Clicked,
@@ -1437,7 +1446,6 @@ impl Desktop {
 
     fn open_more_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut items = vec![
-            #[cfg(not(target_os = "linux"))]
             MenuItem::new(
                 label("shell.more.runTask"),
                 FrontendAction::Dialog("task".into(), json!({})),

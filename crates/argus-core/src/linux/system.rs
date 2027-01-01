@@ -3,9 +3,9 @@
 use std::fs;
 use std::time::Instant;
 
+use crate::collector::SystemSource;
 use crate::sessions::LogonSession;
 use crate::system::{CompressionStore, PageFileUsage, SystemStats};
-use crate::collector::SystemSource;
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct CpuTimes {
@@ -48,7 +48,10 @@ impl CpuTimes {
             return None;
         }
         let di = self.idle_total().saturating_sub(prev.idle_total()).min(dt);
-        let dk = self.kernel_total().saturating_sub(prev.kernel_total()).min(dt);
+        let dk = self
+            .kernel_total()
+            .saturating_sub(prev.kernel_total())
+            .min(dt);
         let busy = dt.saturating_sub(di);
         let total_pct = (busy as f64 / dt as f64 * 100.0).clamp(0.0, 100.0) as f32;
         let kernel_pct = (dk as f64 / dt as f64 * 100.0).clamp(0.0, total_pct as f64) as f32;
@@ -89,7 +92,9 @@ pub fn parse_proc_stat(text: &str) -> ParsedStat {
 }
 
 fn parse_cpu_fields(fields: &str) -> Option<CpuTimes> {
-    let mut it = fields.split_whitespace().filter_map(|s| s.parse::<u64>().ok());
+    let mut it = fields
+        .split_whitespace()
+        .filter_map(|s| s.parse::<u64>().ok());
     Some(CpuTimes {
         user: it.next()?,
         nice: it.next()?,
@@ -178,7 +183,7 @@ pub struct LinuxSystemSource {
     commit_peak: u64,
     swap_peak: u64,
     last_idle_fraction: Option<f64>,
-    cached_sessions: Vec<LogonSession>,
+    sessions_at: Instant,
 }
 
 impl LinuxSystemSource {
@@ -196,7 +201,7 @@ impl LinuxSystemSource {
                     .unwrap_or(1)
             });
         let btime_secs = initial.as_ref().map(|s| s.btime_secs).unwrap_or(0);
-        let session = current_session();
+        refresh_sessions();
         Self {
             prev_stat: initial,
             prev_at: Some(Instant::now()),
@@ -205,7 +210,7 @@ impl LinuxSystemSource {
             commit_peak: 0,
             swap_peak: 0,
             last_idle_fraction: None,
-            cached_sessions: session.into_iter().collect(),
+            sessions_at: Instant::now(),
         }
     }
 
@@ -220,15 +225,143 @@ impl Default for LinuxSystemSource {
     }
 }
 
-fn current_session() -> Option<LogonSession> {
-    let user = std::env::var("USER")
-        .or_else(|_| std::env::var("LOGNAME"))
-        .unwrap_or_else(|_| "user".into());
-    Some(LogonSession {
-        id: 1,
-        user: user.into(),
-        ..Default::default()
+type Sessions = Vec<(u32, String, LogonSession)>;
+static SESSIONS: std::sync::RwLock<Sessions> = std::sync::RwLock::new(Vec::new());
+
+fn refresh_sessions() {
+    let users = super::process::load_passwd_users();
+    let own = unsafe { libc::getuid() };
+    let current = std::env::var("XDG_SESSION_ID").unwrap_or_default();
+    let mut sessions = Vec::new();
+    for entry in fs::read_dir("/run/systemd/sessions")
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let Ok(data) = fs::read_to_string(entry.path()) else {
+            continue;
+        };
+        let get = |prefix: &str| data.lines().find_map(|l| l.strip_prefix(prefix));
+        if !get("CLASS=").is_some_and(|v| v.starts_with("user")) {
+            continue;
+        }
+        let Some(uid) = get("UID=").and_then(|v| v.parse::<u32>().ok()) else {
+            continue;
+        };
+        let Some(id) = session_number(&name) else {
+            continue;
+        };
+        sessions.push((
+            uid,
+            name.clone(),
+            LogonSession {
+                id,
+                user: users
+                    .get(&uid)
+                    .cloned()
+                    .unwrap_or_else(|| get("USER=").unwrap_or(&uid.to_string()).into()),
+                current: uid == own && current == name,
+                ..Default::default()
+            },
+        ));
+    }
+    if !sessions.iter().any(|(uid, _, _)| *uid == own) {
+        sessions.push((
+            own,
+            current,
+            LogonSession {
+                id: u32::MAX,
+                current: true,
+                user: users
+                    .get(&own)
+                    .cloned()
+                    .unwrap_or_else(|| own.to_string().into()),
+                ..Default::default()
+            },
+        ));
+    } else if sessions.iter().filter(|s| s.0 == own).count() == 1 {
+        sessions.iter_mut().find(|s| s.0 == own).unwrap().2.current = true;
+    }
+    sessions.sort_by_key(|s| s.2.id);
+    *SESSIONS.write().unwrap() = sessions;
+}
+
+pub fn sign_out(
+    user: &str,
+    domain: &str,
+    asked: &[u32],
+) -> Result<(), crate::actions::ActionError> {
+    use crate::actions::ActionError;
+    refresh_sessions();
+    let mut targets: Vec<_> = SESSIONS
+        .read()
+        .unwrap()
+        .iter()
+        .filter(|(_, _, s)| {
+            s.id != u32::MAX
+                && asked.contains(&s.id)
+                && s.user.as_ref() == user
+                && s.domain.as_ref() == domain
+        })
+        .map(|(_, name, s)| (s.current, name.clone()))
+        .collect();
+    if targets.is_empty() {
+        return Err(ActionError::NotFound);
+    }
+    targets.sort();
+    for (_, name) in targets {
+        let status = std::process::Command::new("/usr/bin/loginctl")
+            .args(["terminate-session", &name])
+            .status()
+            .map_err(|_| ActionError::Refused)?;
+        if !status.success() {
+            return Err(ActionError::AccessDenied);
+        }
+    }
+    Ok(())
+}
+
+fn session_number(name: &str) -> Option<u32> {
+    let n = name.strip_prefix('c').unwrap_or(name).parse::<u32>().ok()?;
+    if n == 0 || n >= i32::MAX as u32 {
+        return None;
+    }
+    Some(if name.starts_with('c') {
+        n | (1 << 31)
+    } else {
+        n
     })
+}
+
+pub(super) fn session_for(pid: u32, uid: Option<u32>) -> u32 {
+    let sessions = SESSIONS.read().unwrap();
+    let mut matches = sessions.iter().filter(|s| Some(s.0) == uid);
+    let Some(first) = matches.next() else {
+        return 0;
+    };
+    if matches.next().is_none() {
+        return first.2.id;
+    }
+    let cg = fs::read_to_string(format!("/proc/{pid}/cgroup")).unwrap_or_default();
+    sessions
+        .iter()
+        .find(|s| {
+            Some(s.0) == uid
+                && cg.trim().split('/').any(|p| {
+                    p.strip_prefix("session-")
+                        .and_then(|v| v.strip_suffix(".scope"))
+                        == Some(s.1.as_str())
+                })
+        })
+        .map_or(0, |s| s.2.id)
+}
+
+#[test]
+fn session_ids_are_distinct() {
+    assert_eq!(session_number("2"), Some(2));
+    assert_ne!(session_number("c2"), session_number("2"));
+    assert_eq!(session_number("0"), None);
 }
 
 impl SystemSource for LinuxSystemSource {
@@ -313,7 +446,9 @@ impl SystemSource for LinuxSystemSource {
             }
 
             if let Ok(zram) = fs::read_to_string("/sys/block/zram0/mm_stat") {
-                let mut it = zram.split_whitespace().filter_map(|s| s.parse::<u64>().ok());
+                let mut it = zram
+                    .split_whitespace()
+                    .filter_map(|s| s.parse::<u64>().ok());
                 if let (Some(orig), Some(compr)) = (it.next(), it.next())
                     && orig > 0
                 {
@@ -358,11 +493,40 @@ impl SystemSource for LinuxSystemSource {
     }
 
     fn compression_store(&self) -> Option<CompressionStore> {
-        None
+        let mut store = CompressionStore {
+            pid: 0,
+            working_set: 0,
+            data: 0,
+            compressed: 0,
+        };
+        for entry in fs::read_dir("/sys/block").ok()?.flatten() {
+            if !entry.file_name().to_string_lossy().starts_with("zram") {
+                continue;
+            }
+            let Ok(text) = fs::read_to_string(entry.path().join("mm_stat")) else {
+                continue;
+            };
+            let Some((data, compressed, resident)) = super::zram::zram_totals(&text) else {
+                continue;
+            };
+            store.data = store.data.saturating_add(data);
+            store.compressed = store.compressed.saturating_add(compressed);
+            store.working_set = store.working_set.saturating_add(resident);
+        }
+        (store.data > 0).then_some(store)
     }
 
     fn sessions(&mut self) -> Vec<LogonSession> {
-        self.cached_sessions.clone()
+        if self.sessions_at.elapsed().as_secs() >= 5 {
+            refresh_sessions();
+            self.sessions_at = Instant::now();
+        }
+        SESSIONS
+            .read()
+            .unwrap()
+            .iter()
+            .map(|s| s.2.clone())
+            .collect()
     }
 }
 

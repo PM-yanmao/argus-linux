@@ -704,6 +704,8 @@ impl DeskMonitor {
             ),
         };
         crate::shell::desk::show(self.hwnd, &self.settings, x, y, wide, tall);
+        #[cfg(target_os="linux")]
+        window.resize(size(px(width),px(height)));
         self.placed = Some((width, height, scale));
         self.stretched();
         crate::shell::set_desktop_monitor_shown(true);
@@ -800,6 +802,9 @@ impl Render for DeskMonitor {
         let corner = px(8. * 100. / f32::from(settings.zoom.max(1)));
         div()
             .id("desktop-monitor")
+            .when(cfg!(target_os="linux") && !settings.locked, |monitor| {
+                monitor.on_mouse_down(MouseButton::Left, |_,window,_| window.start_window_move())
+            })
             .role(Role::Group)
             .aria_label(label("components.desktop.title"))
             .relative()
@@ -1140,9 +1145,9 @@ impl Desktop {
                 traffic_light_position: None,
             }),
             focus: false,
-            show: false,
-            kind: WindowKind::PopUp,
-            is_movable: false,
+            show: cfg!(target_os="linux"),
+            kind: if cfg!(target_os="linux") {WindowKind::Normal} else {WindowKind::PopUp},
+            is_movable: cfg!(target_os="linux"),
             is_resizable: false,
             is_minimizable: false,
             window_background: WindowBackgroundAppearance::Opaque,
@@ -1158,6 +1163,7 @@ impl Desktop {
             // Laid out off screen first; it shows at its place once its
             // height is known. This runs before the first frame, which
             // GPUI draws before the window reaches `desk_monitor_opened`.
+            #[cfg(windows)]
             view.update(cx, |view, cx| {
                 crate::shell::desk::show(
                     view.hwnd,

@@ -38,10 +38,6 @@ mod explorer;
 mod frontend;
 mod graphics_startup;
 mod help;
-#[cfg(windows)]
-mod hotkey;
-#[cfg(target_os = "linux")]
-#[path = "linux/hotkey.rs"]
 mod hotkey;
 #[cfg(windows)]
 mod installer;
@@ -585,9 +581,9 @@ pub fn run() -> anyhow::Result<()> {
     memory_report::start(started, {
         let host = host.clone();
         move || {
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             let services = host.app().services.config_memory();
-            #[cfg(not(windows))]
+            #[cfg(not(any(windows, target_os = "linux")))]
             let services = None;
             memory_report::HostStats {
                 metadata: host.app().meta.cache_sizes(),

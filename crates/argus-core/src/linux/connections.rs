@@ -6,6 +6,8 @@ use std::fs;
 use std::net::{Ipv4Addr, Ipv6Addr};
 
 use crate::connections::Connection;
+use crate::error::ActionError;
+use std::process::Command;
 
 fn parse_ipv4_hex(hex: &str) -> Option<Ipv4Addr> {
     let raw = u32::from_str_radix(hex, 16).ok()?;
@@ -138,9 +140,91 @@ pub fn list() -> Vec<Connection> {
     out
 }
 
+pub(super) fn ss_path() -> Result<&'static str, ActionError> {
+    ["/usr/bin/ss", "/usr/sbin/ss", "/bin/ss", "/sbin/ss"]
+        .into_iter()
+        .find(|p| std::path::Path::new(p).is_file())
+        .ok_or(ActionError::UnsupportedPlatform)
+}
+
+fn selector(local: &str, lp: u16, remote: &str, rp: u16) -> Result<String, ActionError> {
+    let src = local
+        .parse::<Ipv4Addr>()
+        .map_err(|_| ActionError::Ipv4Only)?;
+    let dst = remote
+        .parse::<Ipv4Addr>()
+        .map_err(|_| ActionError::Ipv4Only)?;
+    if src.is_unspecified() || dst.is_unspecified() || lp == 0 || rp == 0 {
+        return Err(ActionError::Refused);
+    }
+    Ok(format!(
+        "src {src}/32 and sport = :{lp} and dst {dst}/32 and dport = :{rp}"
+    ))
+}
+
+fn matching(filter: &str) -> Result<usize, ActionError> {
+    let result = Command::new(ss_path()?)
+        .args(["-Hnt4", "state", "established", filter])
+        .output()
+        .map_err(|_| ActionError::Failed)?;
+    if !result.status.success() || !result.stderr.is_empty() {
+        return Err(ActionError::Failed);
+    }
+    Ok(String::from_utf8_lossy(&result.stdout).lines().count())
+}
+
+pub fn close_tcp(local: &str, lp: u16, remote: &str, rp: u16) -> Result<(), ActionError> {
+    let filter = selector(local, lp, remote, rp)?;
+    match matching(&filter)? {
+        0 => return Err(ActionError::NotFound),
+        1 => (),
+        _ => return Err(ActionError::Refused),
+    }
+    let ss = ss_path()?;
+    let mut cmd = if super::privilege::is_elevated() {
+        Command::new(ss)
+    } else {
+        let mut cmd = Command::new("/usr/bin/pkexec");
+        cmd.arg(ss);
+        cmd
+    };
+    let result = cmd
+        .args(["-KHnt4", "state", "established", &filter])
+        .output()
+        .map_err(|_| ActionError::UnsupportedPlatform)?;
+    if matches!(result.status.code(), Some(126 | 127)) {
+        return Err(ActionError::AccessDenied);
+    }
+    if !result.status.success()
+        || !result.stderr.is_empty()
+        || result.stdout.is_empty()
+        || matching(&filter)? != 0
+    {
+        return Err(ActionError::Failed);
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exact_selection_without_closing() {
+        use std::net::{TcpListener, TcpStream};
+        let host = "127.0.0.1";
+        assert!(selector("*", 1, host, 2).is_err());
+        assert!(selector(host, 1, "127.0.0.1 or dst 1.1.1.1", 2).is_err());
+        assert!(selector(host, 0, host, 2).is_err());
+        let listener = TcpListener::bind((host, 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let first = TcpStream::connect(addr).unwrap();
+        let _other = TcpStream::connect(addr).unwrap();
+        let filter = selector(host, first.local_addr().unwrap().port(), host, addr.port()).unwrap();
+        assert_eq!(matching(&filter).unwrap(), 1);
+        drop(first);
+        assert_eq!(matching(&filter).unwrap(), 0);
+    }
 
     #[test]
     fn parses_proc_net_tcp_and_tcp6() {

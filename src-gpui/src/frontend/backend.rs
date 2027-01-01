@@ -546,7 +546,22 @@ impl Desktop {
                     self.set_control_paused(false, window, cx);
                     self.hotkey_blur(window, cx);
                 }
-                HostEvent::Restored(info) => self.restored(&info, window, cx),
+                #[cfg(target_os = "linux")]
+                HostEvent::MinimizeMain => {
+                    self.close_main(window, cx);
+                    return;
+                }
+                HostEvent::Restored(info) => {
+                    #[cfg(target_os = "linux")]
+                    if info.from == "hotkey" && window.is_window_active() && window.is_visible() {
+                        window.minimize_window();
+                        return;
+                    } else if matches!(info.from.as_str(), "hotkey" | "tray") {
+                        crate::shell::presented(true);
+                        window.activate_window();
+                    }
+                    self.restored(&info, window, cx)
+                }
                 HostEvent::HotkeyChanged => self.hotkey_changed(window, cx),
                 HostEvent::ShowUpdate => self.open_dialog("update", json!({}), window, cx),
                 HostEvent::CloseQuits(monitors) => self.close_quits(monitors, window, cx),

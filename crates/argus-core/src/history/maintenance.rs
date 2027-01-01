@@ -93,7 +93,7 @@ pub fn maintain_at(
                 .filter(|f| f.0 == primary)
                 .chain(files.iter().filter(|f| f.0 != primary));
             for (file, len) in ordered {
-                fs::remove_file(file)?;
+                super::publication::remove_unlocked(file)?;
                 size = size.saturating_sub(*len);
             }
             forget(dir);

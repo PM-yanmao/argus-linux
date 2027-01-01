@@ -85,7 +85,7 @@ pub(crate) struct NvmlGpuRow {
     pub bus_id: String,
     pub name: String,
     pub driver_version: String,
-    pub util: f32,
+    pub util: Option<f32>,
     pub mem_util: Option<f32>,
     pub enc_util: f32,
     pub dec_util: f32,
@@ -263,8 +263,8 @@ pub(crate) fn query_gpus() -> Option<Vec<NvmlGpuRow>> {
         if let Some(f) = lib.get_util {
             let mut u = NvmlUtilization::default();
             if unsafe { f(dev, &mut u) } == NVML_SUCCESS {
-                row.util = (u.gpu as f32).clamp(0.0, 100.0);
-                row.mem_util = Some((u.memory as f32).clamp(0.0, 100.0));
+                row.util = (u.gpu <= 100).then_some(u.gpu as f32);
+                row.mem_util = (u.memory <= 100).then_some(u.memory as f32);
             }
         }
         if let Some(f) = lib.get_enc_util {

@@ -85,8 +85,8 @@ impl Desktop {
         let epoch = self.nav.page_epoch;
         if self.nav.about_epoch != Some(epoch) {
             self.nav.about_epoch = Some(epoch);
-            #[cfg(not(target_os = "linux"))]
             {
+                #[cfg(not(target_os = "linux"))]
                 self.request(
                     crate::app_command::AppCommand::PrivilegedServiceStatus,
                     Some(Answer::Privilege),
@@ -102,8 +102,6 @@ impl Desktop {
                     cx,
                 );
             }
-            #[cfg(target_os = "linux")]
-            let _ = (window, cx);
         }
     }
 
@@ -111,13 +109,6 @@ impl Desktop {
     /// spinner takes the place of its icon, so the button keeps its width.
     /// None in a build that does not check (a development build).
     fn about_check_update(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        #[cfg(target_os = "linux")]
-        {
-            let _ = cx;
-            return None;
-        }
-        #[cfg(not(target_os = "linux"))]
-        {
         let state = self.held.updates.get().map(|status| status.state);
         if state == Some(UpdatePhase::Disabled) {
             return None;
@@ -146,7 +137,6 @@ impl Desktop {
                 )
         };
         Some(button.into_any_element())
-        }
     }
 
     /// The width of the hero's column of actions: its widest button, each

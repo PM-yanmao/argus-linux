@@ -299,4 +299,4 @@ mod native {
 #[cfg(windows)]
 pub use native::*;
 #[cfg(target_os = "linux")]
-pub use crate::linux::connections::list;
+pub use crate::linux::connections::{close_tcp, list};

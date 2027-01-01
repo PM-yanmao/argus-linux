@@ -21,7 +21,11 @@ pub(super) const PRIORITIES: [(Priority, &str); 6] = [
     (Priority::Idle, "processes.priority.idle"),
 ];
 /// Those a rule can give: Windows keeps the higher ones to itself.
-pub(super) const IO_PRIORITIES: [(IoPriority, &str); 3] = [
+pub(super) const IO_PRIORITIES: &[(IoPriority, &str)] = &[
+    #[cfg(target_os="linux")]
+    (IoPriority::Critical, "processes.ioPriority.critical"),
+    #[cfg(target_os="linux")]
+    (IoPriority::High, "processes.ioPriority.high"),
     (IoPriority::Normal, "processes.ioPriority.normal"),
     (IoPriority::Low, "processes.ioPriority.low"),
     (IoPriority::VeryLow, "processes.ioPriority.veryLow"),
@@ -62,7 +66,7 @@ impl Desktop {
             parts.push(self.rule_cores_text(cores));
         }
         if let Some(priority) = &rule.io_priority {
-            let level = level(&IO_PRIORITIES, priority);
+            let level = level(IO_PRIORITIES, priority);
             parts.push(tr!("settings.rules.brief.io", level = level));
         }
         if let Some(priority) = &rule.memory_priority {

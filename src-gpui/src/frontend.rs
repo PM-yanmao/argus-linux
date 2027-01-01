@@ -103,7 +103,6 @@ const DISK_RAW_HEX: &str = "diskRawHex";
 const RELEASE_HIDDEN_MINUTES: [u64; 4] = [0, 1, 10, 30];
 const DEFAULT_RELEASE_HIDDEN_MINUTES: u64 = 10;
 /// The pages in the navigation's order, each with its icon.
-#[cfg(not(target_os = "linux"))]
 const PAGES: [(Page, &str); 9] = [
     (Page::Processes, "ProcessesIcon"),
     (Page::Performance, "PulseIcon"),
@@ -115,18 +114,7 @@ const PAGES: [(Page, &str); 9] = [
     (Page::Settings, "SettingsIcon"),
     (Page::About, "InfoIcon"),
 ];
-#[cfg(target_os = "linux")]
-const PAGES: [(Page, &str); 8] = [
-    (Page::Processes, "ProcessesIcon"),
-    (Page::Performance, "PulseIcon"),
-    (Page::Services, "ServicesIcon"),
-    (Page::Startup, "PowerIcon"),
-    (Page::Network, "GlobeIcon"),
-    (Page::History, "HistoryIcon"),
-    (Page::Settings, "SettingsIcon"),
-    (Page::About, "InfoIcon"),
-];
-// Cycle through visible tabs only. Linux omits the Windows Components page.
+// Cycle through visible tabs only.
 fn cycle_visible_page(current: Page, back: bool) -> Page {
     let Some(index) = PAGES.iter().position(|(page, _)| *page == current) else {
         return Page::Processes;
@@ -1026,6 +1014,8 @@ pub(crate) fn run(
         .with_assets(assets::Assets)
         .run(move |cx| {
             gpui_kit::init(cx);
+            #[cfg(target_os = "linux")]
+            crate::ui_stall::observe(cx);
             tables::bind_keys(cx);
             // GPUI Base takes the layout direction from the system's preferred
             // language: on an Arabic or Hebrew system the components laid out
@@ -1034,47 +1024,6 @@ pub(crate) fn run(
             // all of its languages read left to right.
             gpui_kit::base::LayoutDirection::Ltr.set_global(cx);
             theme::install_surface(cx);
-            let manifest = argus_app::config::manifest();
-            let minimum = size(
-                px(manifest["window"]["minWidth"]
-                    .as_f64()
-                    .expect("minimum width") as f32),
-                px(manifest["window"]["minHeight"]
-                    .as_f64()
-                    .expect("minimum height") as f32),
-            );
-            // Keep the minimum within the work area on small or high-DPI displays.
-            let minimum = cx.primary_display().map_or(minimum, |display| {
-                minimum.min(&display.visible_bounds().size)
-            });
-            #[cfg(target_os = "linux")]
-            let app_id = Some(if options.test {
-                options.identifier.clone()
-            } else {
-                argus_app::config::identifier().to_owned()
-            });
-            #[cfg(not(target_os = "linux"))]
-            let app_id = Some(options.identifier.clone());
-            let opts = WindowOptions {
-                window_bounds: Some(WindowBounds::centered(
-                    None,
-                    size(px(options.width), px(options.height)),
-                    cx,
-                )),
-                focus: !options.hidden && !options.test,
-                show: !options.hidden,
-                app_id,
-                #[cfg(target_os = "linux")]
-                window_decorations: Some(gpui_kit::gpui::WindowDecorations::Client),
-                window_min_size: Some(minimum),
-                inactive_frame_interval: None,
-                window_background: if crate::platform::supports_backdrop() {
-                    WindowBackgroundAppearance::MicaBackdrop
-                } else {
-                    WindowBackgroundAppearance::Opaque
-                },
-                ..TitleBar::window_options()
-            };
             let owner = host.clone();
             // GPUI makes the window in a task: the quit handler is in place
             // before it, so that a quit meanwhile (the end of the Windows
@@ -1106,97 +1055,210 @@ pub(crate) fn run(
                 }
             })
             .detach();
-            let opened = gpui_kit::open_window(opts, cx, move |window, cx| {
-                // The interface's first texts come after this. The plugin was read
-                // while the sampler and the window were made.
-                if let Some(plugin) = language_plugin {
-                    plugin.settle(&host);
-                }
-                window.set_window_title(&argus_app::config::app_title());
-                let mut prefs = prefs::Prefs::load(
-                    host.path()
-                        .app_config_dir()
-                        .expect("application config")
-                        .join("preferences.json"),
-                );
-                prefs.migrate();
-                // Before the theme and the first layout: text sizes and the
-                // viewport depend on them.
-                appearance::apply_font_size(appearance::FONT_SIZE.load(&prefs));
-                appearance::apply_font_families(&prefs);
-                appearance::apply_scale(appearance::SCALE.load(&prefs), window, cx);
-                units::ByteUnit::load(&prefs).apply();
-                let saved = host.settings().get();
-                theme::apply(
-                    if crate::platform::is_dark(saved.theme) {
-                        ThemeMode::Dark
-                    } else {
-                        ThemeMode::Light
-                    },
-                    window,
-                    cx,
-                );
-                scrollbar::style_library(crate::platform::is_dark(saved.theme), cx);
-                // Test instances stay at the bottom of the desktop (`keep_on_top`).
-                let on_top = prefs.get(caption::KEEP_ON_TOP, false) && !options.test;
-                let view =
-                    cx.new(|cx| Desktop::new(host.clone(), options.clone(), prefs, window, cx));
-                // The rules window and the monitors' editor draw the same
-                // state; their tasks and commands stay with this one.
-                cx.keep_in_window(view.entity_id(), window.window_handle().window_id());
-                // The rows carry the counters of the saved columns from the start.
-                view.read(cx).sync_extra_counters(true);
-                // Apply platform integration after the component root is constructed.
-                window.defer(cx, move |window, cx| {
-                    crate::platform::attach_window(&host, &options, window, cx);
-                    if on_top {
-                        crate::platform::keep_on_top(&host, true);
-                    }
-                });
-                let placements = view.read(cx).charts.placements.clone();
-                let clock = view.read(cx).charts.clock.clone();
-                let active = view.read(cx).charts.active.clone();
-                let shift = view.read(cx).charts.page_shift.clone();
-                let pane = view.read(cx).charts.pane_fade.clone();
-                let motions = view.read(cx).charts.live_motions.clone();
-                let charts = cx.new(|_| {
-                    charts::ChartLayer::new(placements, clock, active, shift, pane, motions)
-                });
-                view.update(cx, |desktop, _| desktop.charts.layer = Some(charts.clone()));
-                let place = view.read(cx).perf.hundred_place.clone();
-                let shift = view.read(cx).charts.page_shift.clone();
-                let owner = view.downgrade();
-                let hundred = cx.new(|_| hundred::HundredLayer::new(owner, place, shift));
-                let state = view.read(cx).overlay.scrim.clone();
-                let scrim = cx.new(|_| dialogs::Scrim { state });
-                view.update(cx, |desktop, _| {
-                    desktop.overlay.scrim_view = Some(scrim.clone())
-                });
-                cx.new(|_| DesktopRoot {
-                    desktop: view,
-                    charts,
-                    hundred,
-                    scrim,
-                })
-            });
-            cx.spawn(async move |cx| {
-                if let Err(error) = opened.await {
-                    argus_core::diagnostics::warn(
-                        "native window creation",
-                        argus_core::diagnostics::error_chain(error.as_ref()),
-                    );
-                    *run_open_error.lock().unwrap_or_else(|e| e.into_inner()) = Some(error);
-                    failed.set(true);
-                    owner.exit(1);
-                    cx.update(|cx| cx.quit());
-                }
-            })
-            .detach();
+            open_main(host, options, language_plugin, failed, run_open_error, cx);
         });
     if let Some(error) = open_error.lock().unwrap_or_else(|e| e.into_inner()).take() {
         return Err(error.context("create native window"));
     }
     Ok(())
+}
+
+fn open_main(
+    host: Host,
+    options: Options,
+    language_plugin: Option<crate::language_plugins::Loading>,
+    failed: Rc<Cell<bool>>,
+    run_open_error: Arc<std::sync::Mutex<Option<anyhow::Error>>>,
+    cx: &mut App,
+) {
+    let manifest = argus_app::config::manifest();
+    let minimum = size(
+        px(manifest["window"]["minWidth"]
+            .as_f64()
+            .expect("minimum width") as f32),
+        px(manifest["window"]["minHeight"]
+            .as_f64()
+            .expect("minimum height") as f32),
+    );
+    // Keep the minimum within the work area on small or high-DPI displays.
+    let minimum = cx.primary_display().map_or(minimum, |display| {
+        minimum.min(&display.visible_bounds().size)
+    });
+    #[cfg(target_os = "linux")]
+    let app_id = Some(if options.test {
+        options.identifier.clone()
+    } else {
+        argus_app::config::identifier().to_owned()
+    });
+    #[cfg(not(target_os = "linux"))]
+    let app_id = Some(options.identifier.clone());
+    let initial = WindowBounds::centered(None, size(px(options.width), px(options.height)), cx);
+    #[cfg(target_os = "linux")]
+    let initial = if options.test {
+        initial
+    } else {
+        host.path()
+            .app_config_dir()
+            .ok()
+            .and_then(|dir| crate::window_state::restore(dir.join("window-linux.json"), cx))
+            .unwrap_or(initial)
+    };
+    let opts = WindowOptions {
+        window_bounds: Some(initial),
+        focus: !options.hidden && !options.test,
+        show: !options.hidden,
+        app_id,
+        #[cfg(target_os = "linux")]
+        window_decorations: Some(gpui_kit::gpui::WindowDecorations::Client),
+        window_min_size: Some(minimum),
+        inactive_frame_interval: None,
+        window_background: if crate::platform::supports_backdrop() {
+            WindowBackgroundAppearance::MicaBackdrop
+        } else {
+            WindowBackgroundAppearance::Opaque
+        },
+        ..TitleBar::window_options()
+    };
+    let owner = host.clone();
+    let opened = gpui_kit::open_window(opts, cx, move |window, cx| {
+        // The interface's first texts come after this. The plugin was read
+        // while the sampler and the window were made.
+        if let Some(plugin) = language_plugin {
+            plugin.settle(&host);
+        }
+        window.set_window_title(&argus_app::config::app_title());
+        let mut prefs = prefs::Prefs::load(
+            host.path()
+                .app_config_dir()
+                .expect("application config")
+                .join("preferences.json"),
+        );
+        prefs.migrate();
+        // Before the theme and the first layout: text sizes and the
+        // viewport depend on them.
+        appearance::apply_font_size(appearance::FONT_SIZE.load(&prefs));
+        appearance::apply_font_families(&prefs);
+        appearance::apply_scale(appearance::SCALE.load(&prefs), window, cx);
+        units::ByteUnit::load(&prefs).apply();
+        let saved = host.settings().get();
+        theme::apply(
+            if crate::platform::is_dark(saved.theme) {
+                ThemeMode::Dark
+            } else {
+                ThemeMode::Light
+            },
+            window,
+            cx,
+        );
+        scrollbar::style_library(crate::platform::is_dark(saved.theme), cx);
+        // Test instances stay at the bottom of the desktop (`keep_on_top`).
+        let on_top = prefs.get(caption::KEEP_ON_TOP, false) && !options.test;
+        let view = cx.new(|cx| Desktop::new(host.clone(), options.clone(), prefs, window, cx));
+        // The rules window and the monitors' editor draw the same
+        // state; their tasks and commands stay with this one.
+        cx.keep_in_window(view.entity_id(), window.window_handle().window_id());
+        // The rows carry the counters of the saved columns from the start.
+        view.read(cx).sync_extra_counters(true);
+        // Apply platform integration after the component root is constructed.
+        window.defer(cx, move |window, cx| {
+            crate::platform::attach_window(&host, &options, window, cx);
+            if on_top {
+                crate::platform::keep_on_top(&host, true);
+            }
+        });
+        let placements = view.read(cx).charts.placements.clone();
+        let clock = view.read(cx).charts.clock.clone();
+        let active = view.read(cx).charts.active.clone();
+        let shift = view.read(cx).charts.page_shift.clone();
+        let pane = view.read(cx).charts.pane_fade.clone();
+        let motions = view.read(cx).charts.live_motions.clone();
+        let charts =
+            cx.new(|_| charts::ChartLayer::new(placements, clock, active, shift, pane, motions));
+        view.update(cx, |desktop, _| desktop.charts.layer = Some(charts.clone()));
+        let place = view.read(cx).perf.hundred_place.clone();
+        let shift = view.read(cx).charts.page_shift.clone();
+        let owner = view.downgrade();
+        let hundred = cx.new(|_| hundred::HundredLayer::new(owner, place, shift));
+        let state = view.read(cx).overlay.scrim.clone();
+        let scrim = cx.new(|_| dialogs::Scrim { state });
+        view.update(cx, |desktop, _| {
+            desktop.overlay.scrim_view = Some(scrim.clone())
+        });
+        cx.new(|_| DesktopRoot {
+            desktop: view,
+            charts,
+            hundred,
+            scrim,
+        })
+    });
+    cx.spawn(async move |cx| {
+        if let Err(error) = opened.await {
+            argus_core::diagnostics::warn(
+                "native window creation",
+                argus_core::diagnostics::error_chain(error.as_ref()),
+            );
+            *run_open_error.lock().unwrap_or_else(|e| e.into_inner()) = Some(error);
+            failed.set(true);
+            owner.exit(1);
+            cx.update(|cx| cx.quit());
+        }
+    })
+    .detach();
+}
+
+#[cfg(target_os = "linux")]
+impl Desktop {
+    fn close_main(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let host = self.host.clone();
+        let settings = host.settings().get();
+        if self.options.test || !settings.close_to_tray || !settings.tray_visible {
+            host.exit(0);
+            self.quit_when_settled(cx);
+            return;
+        }
+        // Keep auxiliary editors and live monitor windows attached to their owner.
+        if cx.windows().iter().any(|w| *w != window.window_handle()) {
+            window.minimize_window();
+            return;
+        }
+        let Some(restore) = crate::shell::tray::park() else {
+            // A panel without an active tray cannot bring a removed window back.
+            window.minimize_window();
+            return;
+        };
+        crate::window_state::record(window.window_bounds());
+        crate::window_state::flush();
+        prefs::flush(Duration::from_secs(2));
+        crate::shell::started_hidden(false);
+        host.bind_window(0);
+        host.app().sampler.send(crate::sampler::Control::Refresh);
+        let mut options = self.options.clone();
+        options.hidden = false;
+        options.page = self.nav.page.as_str().to_owned();
+        cx.set_quit_mode(QuitMode::Explicit);
+        // The tray and sampler live on Host. Recreate window-bound GPUI entities
+        // only after an activation, including on Wayland without an unmap API.
+        window.remove_window();
+        cx.spawn(async move |_, cx| {
+            let _ = restore.recv().await;
+            cx.update(|cx| {
+                if host.exit_code().is_some() {
+                    cx.quit();
+                    return;
+                }
+                cx.set_quit_mode(QuitMode::Default);
+                open_main(
+                    host,
+                    options,
+                    None,
+                    Rc::new(Cell::new(false)),
+                    Arc::new(std::sync::Mutex::new(None)),
+                    cx,
+                );
+            });
+        })
+        .detach();
+    }
 }
 /// Writes the interface preferences still queued (they are saved in the
 /// background), for exits that skip the application quit handlers.
@@ -1247,9 +1309,7 @@ mod tests {
 
     #[test]
     fn the_navigation_lists_every_page_in_its_own_order() {
-        let expected = Page::ALL.into_iter()
-            .filter(|page| !cfg!(target_os = "linux") || *page != Page::Components)
-            .collect::<Vec<_>>();
+        let expected = Page::ALL.to_vec();
         assert_eq!(PAGES.map(|(page, _)| page).as_slice(), expected.as_slice());
         for (index, &page) in expected.iter().enumerate() {
             let next = expected[(index + 1) % expected.len()];
