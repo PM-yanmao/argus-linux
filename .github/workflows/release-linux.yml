@@ -258,6 +258,17 @@ jobs:
           Choose amd64/x86_64 for Intel and AMD PCs, or arm64/aarch64 for 64-bit ARM Linux.
           ARM64 packages are built and tested on native CI runners. Physical ARM desktop and GPU testing is pending.
 
+          ### v0.10.1-linux.14 · 预发布版 / Pre-release
+
+          - 在 KDE Plasma 6 上，从普通用户启动 Argus，再通过“设置 → 权限”以管理员身份重启。主程序获得 root 权限，托盘、桌面和面板监控由原用户会话处理。
+          - CPU 详情新增每核频率、空闲状态、热降频统计和功耗限制。GPU 详情增加温度、电压等读数，支持 Intel Xe 限频原因。可用指标取决于驱动和权限。
+          - 修复电池信息显示为十六进制、GPU 数据源显示翻译键和运行新任务的提示文字。开发版不再覆盖已安装的菜单入口。
+          - **测试范围**：已验证隔离会话中的通信，完整提权切换和实际 Plasma 桌面显示仍待验证。直接以 root 启动不会建立用户会话连接。主程序仍拥有完整 root 权限，请仅在需要时提权。
+
+          Start Argus as a regular user on KDE Plasma 6, then restart as root from Settings → Permissions. The main application runs as root while the tray and widgets stay in the user session. Direct root launches do not create the bridge. Isolated IPC tests passed. Full elevation and live Plasma placement still need testing.
+
+          CPU details now show per-core clocks, idle states, thermal throttling counters and power limits. GPU details expose available temperatures, voltages and Intel Xe throttling reasons. Readings depend on drivers and permissions. This build also fixes battery identifiers, GPU source labels, the new-task prompt and development builds overriding installed menu entries.
+
           ### v0.10.1-linux.13
 
           - 修复 Linux 更新检查。按完整修订号比较版本，GitHub API 限流时改查公开发布页。 / Compare complete Linux revision numbers and check the public releases page when the GitHub API is rate limited.
@@ -327,7 +338,7 @@ jobs:
             gh release upload "$TAG" release-assets/* --repo "$GITHUB_REPOSITORY" --clobber
           else
             flags=()
-            if [ "$TAG" = "v0.10.1-linux.12" ]; then
+            if [ "$TAG" = "v0.10.1-linux.12" ] || [ "$TAG" = "v0.10.1-linux.14" ]; then
               flags+=(--prerelease)
             elif [ "$TAG" = "v0.10.1-linux.13" ]; then
               flags+=(--latest)

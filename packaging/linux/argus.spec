@@ -2,7 +2,7 @@
 
 Name:           argus-taskmanager
 Version:        0.10.1
-Release:        13%{?dist}
+Release:        14%{?dist}
 Summary:        Native system monitor and task manager
 License:        AGPL-3.0-or-later
 URL:            https://github.com/PM-yanmao/argus-linux
@@ -55,6 +55,10 @@ fi
 %{_datadir}/icons/hicolor/256x256/apps/dev.argus.taskmanager.png
 
 %changelog
+* Fri Jan 01 2027 PM-yanmao <48381226+PM-yanmao@users.noreply.github.com> - 0.10.1-14
+- Preview user-session desktop integration for elevated Argus and expand CPU and GPU telemetry.
+- Fix battery identifiers, GPU source labels, the task prompt and development shortcuts.
+
 * Fri Jan 01 2027 PM-yanmao <48381226+PM-yanmao@users.noreply.github.com> - 0.10.1-13
 - Fix Linux release discovery, disk permission guidance and the CPU idle source label.
 
