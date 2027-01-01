@@ -610,6 +610,9 @@
   "gpu": {
     "utilizationHint": "يعتمد على المحرك الأكثر انشغالًا مع الاستعانة بقراءات العمليات وبرامج التشغيل.",
     "utilSource": {
+      "sysfs": "Linux sysfs",
+      "xePmu": "Intel Xe PMU",
+      "unavailable": "غير متاح",
       "windows": "محركات Windows",
       "process": "محركات العمليات",
       "nvml": "نواة NVIDIA GPU"

@@ -582,6 +582,9 @@
   "gpu": {
     "utilizationHint": "取最忙碌引擎並結合處理程序與驅動程式讀數。",
     "utilSource": {
+      "sysfs": "Linux sysfs",
+      "xePmu": "Intel Xe PMU",
+      "unavailable": "不可用",
       "windows": "Windows 引擎",
       "process": "處理程序引擎計數",
       "nvml": "NVIDIA 核心"

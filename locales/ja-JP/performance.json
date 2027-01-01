@@ -592,6 +592,9 @@
   "gpu": {
     "utilizationHint": "最も負荷の高いエンジンを基準に、プロセスとドライバーの値を併用しています。",
     "utilSource": {
+      "sysfs": "Linux sysfs",
+      "xePmu": "Intel Xe PMU",
+      "unavailable": "利用不可",
       "windows": "Windowsエンジン",
       "process": "プロセスエンジン",
       "nvml": "NVIDIA GPUコア"

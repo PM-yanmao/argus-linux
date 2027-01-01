@@ -602,6 +602,9 @@
   "gpu": {
     "utilizationHint": "Utilise le moteur le plus actif ainsi que les relevés des processus et pilotes.",
     "utilSource": {
+      "sysfs": "Linux sysfs",
+      "xePmu": "Intel Xe PMU",
+      "unavailable": "Indisponible",
       "windows": "Moteurs Windows",
       "process": "Moteurs de processus",
       "nvml": "Cœur GPU NVIDIA"

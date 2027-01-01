@@ -607,6 +607,9 @@
   "gpu": {
     "utilizationHint": "Берётся по наиболее загруженному движку с учётом показаний процессов и драйвера.",
     "utilSource": {
+      "sysfs": "Linux sysfs",
+      "xePmu": "Intel Xe PMU",
+      "unavailable": "Недоступно",
       "windows": "Механизмы Windows",
       "process": "Механизмы процессов",
       "nvml": "Ядро GPU NVIDIA"

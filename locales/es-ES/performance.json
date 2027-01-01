@@ -602,6 +602,9 @@
   "gpu": {
     "utilizationHint": "Toma el motor más ocupado junto con las lecturas de procesos y controladores.",
     "utilSource": {
+      "sysfs": "Linux sysfs",
+      "xePmu": "Intel Xe PMU",
+      "unavailable": "No disponible",
       "windows": "Motores Windows",
       "process": "Motores de proceso",
       "nvml": "Núcleo de GPU de NVIDIA"

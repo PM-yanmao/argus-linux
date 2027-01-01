@@ -3163,6 +3163,26 @@ fn sample_nics(
 const MAX_BATTERY_REMAINING_SECS: u64 = 7 * 24 * 3600;
 const MIN_ESTIMATE_DISCHARGE_MW: u64 = 500;
 
+// Some firmware exposes battery strings as space-separated hex bytes.
+fn battery_text(raw: String) -> String {
+    let mut decoded = String::new();
+    for token in raw.split_ascii_whitespace() {
+        let Some(hex) = token.strip_prefix("0x").filter(|v| v.len() == 2) else {
+            return raw;
+        };
+        match u8::from_str_radix(hex, 16) {
+            Ok(0) => break,
+            Ok(byte @ 32..=126) => decoded.push(char::from(byte)),
+            _ => return raw,
+        }
+    }
+    if decoded.trim().is_empty() {
+        return raw;
+    }
+    decoded.truncate(decoded.trim_end().len());
+    decoded
+}
+
 fn normalize_battery_chemistry(raw: &str) -> String {
     let trimmed = raw.trim();
     match trimmed.to_ascii_lowercase().as_str() {
@@ -3261,8 +3281,12 @@ pub(crate) fn sample_batteries_in(root: &Path) -> Vec<BatteryStats> {
             continue;
         }
 
-        let name = read_trimmed(&dir.join("model_name")).unwrap_or_else(|| id.clone());
-        let manufacturer = read_trimmed(&dir.join("manufacturer")).unwrap_or_default();
+        let name = read_trimmed(&dir.join("model_name"))
+            .map(battery_text)
+            .unwrap_or_else(|| id.clone());
+        let manufacturer = read_trimmed(&dir.join("manufacturer"))
+            .map(battery_text)
+            .unwrap_or_default();
         let serial = read_trimmed(&dir.join("serial_number")).unwrap_or_default();
         let chemistry = normalize_battery_chemistry(
             read_trimmed(&dir.join("technology")).as_deref().unwrap_or(""),
@@ -4345,6 +4369,17 @@ E:MEMORY_DEVICE_1_LOCATOR=DIMM 1
                 fs::create_dir_all(parent).unwrap();
             }
             fs::write(path, value).unwrap();
+        }
+    }
+
+    #[test]
+    fn battery_text_decodes_firmware_strings() {
+        let maker = "0x53 0x4D 0x50 0x00 0x32 0x30 0x32 0x30 0x33 0x38 0x33 0x00";
+        assert_eq!(battery_text(maker.into()), "SMP");
+        let model = "0x4C 0x32 0x30 0x4D 0x34 0x50 0x44 0x42";
+        assert_eq!(battery_text(model.into()), "L20M4PDB");
+        for raw in ["BAT-MOD-1", "0x41 0xZZ", "0xFF", "0x00"] {
+            assert_eq!(battery_text(raw.into()), raw);
         }
     }
 

@@ -602,6 +602,9 @@
   "gpu": {
     "utilizationHint": "Usa o mecanismo mais ocupado junto com leituras de processos e drivers.",
     "utilSource": {
+      "sysfs": "Linux sysfs",
+      "xePmu": "Intel Xe PMU",
+      "unavailable": "Indisponível",
       "windows": "Mecanismos do Windows",
       "process": "Mecanismos de processo",
       "nvml": "Núcleo da GPU NVIDIA"

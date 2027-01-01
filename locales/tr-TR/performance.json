@@ -594,6 +594,9 @@
   "gpu": {
     "utilizationHint": "En yoğun motoru, işlem ve sürücü okumalarıyla birlikte temel alır.",
     "utilSource": {
+      "sysfs": "Linux sysfs",
+      "xePmu": "Intel Xe PMU",
+      "unavailable": "Kullanılamıyor",
       "windows": "Windows altyapıları",
       "process": "İşlem altyapıları",
       "nvml": "NVIDIA GPU çekirdeği"

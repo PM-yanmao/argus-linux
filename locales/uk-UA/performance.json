@@ -602,6 +602,9 @@
   "gpu": {
     "utilizationHint": "Визначається за найзавантаженішим рушієм з урахуванням показників процесів і драйвера.",
     "utilSource": {
+      "sysfs": "Linux sysfs",
+      "xePmu": "Intel Xe PMU",
+      "unavailable": "Недоступно",
       "windows": "Рушії Windows",
       "process": "Рушії процесів",
       "nvml": "Графічне ядро NVIDIA"

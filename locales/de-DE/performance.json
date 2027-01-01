@@ -597,6 +597,9 @@
   "gpu": {
     "utilizationHint": "Basiert auf der am stärksten ausgelasteten Engine sowie Prozess- und Treiberwerten.",
     "utilSource": {
+      "sysfs": "Linux sysfs",
+      "xePmu": "Intel Xe PMU",
+      "unavailable": "Nicht verfügbar",
       "windows": "Windows-Engines",
       "process": "Prozess-Engine-Zähler",
       "nvml": "NVIDIA-GPU-Kern"

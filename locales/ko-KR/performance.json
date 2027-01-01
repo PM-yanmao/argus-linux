@@ -582,6 +582,9 @@
   "gpu": {
     "utilizationHint": "가장 바쁜 엔진을 기준으로 프로세스 및 드라이버 수치를 함께 반영합니다.",
     "utilSource": {
+      "sysfs": "Linux sysfs",
+      "xePmu": "Intel Xe PMU",
+      "unavailable": "사용 불가",
       "windows": "Windows 엔진",
       "process": "프로세스별 엔진 카운터",
       "nvml": "NVIDIA GPU 코어"

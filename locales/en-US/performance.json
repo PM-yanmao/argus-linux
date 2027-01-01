@@ -594,6 +594,9 @@
   "gpu": {
     "utilizationHint": "Uses the busiest engine alongside process and driver readings.",
     "utilSource": {
+      "sysfs": "Linux sysfs",
+      "xePmu": "Intel Xe PMU",
+      "unavailable": "Unavailable",
       "windows": "Kernel driver",
       "process": "Process engines",
       "nvml": "NVIDIA GPU core"

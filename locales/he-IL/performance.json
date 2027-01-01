@@ -598,6 +598,9 @@
   "gpu": {
     "utilizationHint": "מבוסס על המנוע העמוס ביותר יחד עם קריאות תהליכים ומנהלי התקנים.",
     "utilSource": {
+      "sysfs": "Linux sysfs",
+      "xePmu": "Intel Xe PMU",
+      "unavailable": "לא זמין",
       "windows": "מנועי Windows",
       "process": "מנועי תהליכים",
       "nvml": "ליבת GPU של NVIDIA"
