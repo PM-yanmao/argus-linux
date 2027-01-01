@@ -141,7 +141,13 @@ fn load_nvml() -> Option<LinuxNvml> {
     if handle.is_null() {
         return None;
     }
-    let init: FnInit = unsafe { sym_any(handle, &[c"nvmlInit_v2", c"nvmlInit"]) }?;
+    let Some(init): Option<FnInit> = (unsafe { sym_any(handle, &[c"nvmlInit_v2", c"nvmlInit"]) })
+    else {
+        unsafe {
+            libc::dlclose(handle);
+        }
+        return None;
+    };
     if unsafe { init() } != NVML_SUCCESS {
         unsafe {
             libc::dlclose(handle);

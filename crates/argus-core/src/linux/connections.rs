@@ -51,6 +51,7 @@ fn tcp_state(hex: &str) -> &'static str {
         "09" => "lastAck",
         "0A" | "0a" => "listen",
         "0B" | "0b" => "closing",
+        "0C" | "0c" => "synReceived",
         _ => "closed",
     }
 }
@@ -259,5 +260,11 @@ mod tests {
         assert_eq!(rows6[0].local_address, "::1");
         assert_eq!(rows6[0].local_port, 443);
         assert!(rows6[0].ipv6);
+    }
+
+    #[test]
+    fn maps_tcp_new_syn_recv_state() {
+        assert_eq!(tcp_state("0C"), "synReceived");
+        assert_eq!(tcp_state("0c"), "synReceived");
     }
 }

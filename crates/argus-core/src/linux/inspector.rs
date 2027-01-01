@@ -255,6 +255,27 @@ pub fn query(request: Request) -> Report {
             incomplete: false,
         };
     }
+    if request.create_time.0 > 0 {
+        let actual = fs::read_to_string(format!("/proc/{pid}/stat"))
+            .ok()
+            .as_deref()
+            .and_then(super::process::parse_proc_pid_stat)
+            .map(|stat| {
+                super::process::birth_ms_from_ticks(
+                    super::system::read_boot_time_secs(),
+                    stat.starttime_ticks,
+                    super::process::clk_tck(),
+                )
+            });
+        if actual != Some(request.create_time) {
+            return Report {
+                request,
+                entries: Vec::new(),
+                error: Some(ActionError::NotFound),
+                incomplete: false,
+            };
+        }
+    }
     let result = match request.kind {
         Kind::Handles => query_handles(pid),
         Kind::Files => query_files(pid),

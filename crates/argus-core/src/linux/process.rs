@@ -117,10 +117,13 @@ fn parse_kb(val: &str) -> u64 {
         .saturating_mul(1024)
 }
 
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 struct ProcIo {
+    rchar: u64,
+    wchar: u64,
     read_bytes: u64,
     write_bytes: u64,
+    cancelled_write_bytes: u64,
     syscr: u64,
     syscw: u64,
 }
@@ -133,18 +136,11 @@ fn parse_proc_io(text: &str) -> ProcIo {
         };
         let n = v.trim().parse::<u64>().unwrap_or(0);
         match k {
+            "rchar" => io.rchar = n,
+            "wchar" => io.wchar = n,
             "read_bytes" => io.read_bytes = n,
             "write_bytes" => io.write_bytes = n,
-            "rchar" => {
-                if io.read_bytes == 0 {
-                    io.read_bytes = n;
-                }
-            }
-            "wchar" => {
-                if io.write_bytes == 0 {
-                    io.write_bytes = n;
-                }
-            }
+            "cancelled_write_bytes" => io.cancelled_write_bytes = n,
             "syscr" => io.syscr = n,
             "syscw" => io.syscw = n,
             _ => {}
@@ -158,8 +154,10 @@ struct PrevSample {
     cpu_ticks: u64,
     starttime_ticks: u64,
     io_readable: bool,
-    io_read: u64,
-    io_write: u64,
+    io_rchar: u64,
+    io_wchar: u64,
+    disk_read_bytes: u64,
+    disk_write_bytes: u64,
     first_seen: Instant,
 }
 
@@ -200,7 +198,7 @@ fn read_affinity(pid: u32, logical_cpus: u32) -> Option<CoreLimits> {
     if rc != 0 {
         return None;
     }
-    let count = logical_cpus.min(libc::CPU_SETSIZE as u32) as usize;
+    let count = logical_cpus.min(libc::CPU_SETSIZE as u32).min(256) as usize;
     let mut allowed = Vec::new();
     for cpu in 0..count {
         if unsafe { libc::CPU_ISSET(cpu, &set) } {
@@ -364,12 +362,17 @@ impl ProcessSource for LinuxProcessSource {
                 _ => 0.0,
             };
 
+            let disk_write_bytes = io.write_bytes.saturating_sub(io.cancelled_write_bytes);
             let (io_read_rate, io_write_rate, disk_read, disk_write) = match io_opt {
                 Some(io) => match (prev.filter(|p| p.io_readable), dt_secs) {
                     (Some(p), Some(dt)) => {
-                        let r = (io.read_bytes.saturating_sub(p.io_read) as f64 / dt).round() as u64;
-                        let w = (io.write_bytes.saturating_sub(p.io_write) as f64 / dt).round() as u64;
-                        (r, w, Some(r), Some(w))
+                        let ir = (io.rchar.saturating_sub(p.io_rchar) as f64 / dt).round() as u64;
+                        let iw = (io.wchar.saturating_sub(p.io_wchar) as f64 / dt).round() as u64;
+                        let dr = (io.read_bytes.saturating_sub(p.disk_read_bytes) as f64 / dt)
+                            .round() as u64;
+                        let dw = (disk_write_bytes.saturating_sub(p.disk_write_bytes) as f64 / dt)
+                            .round() as u64;
+                        (ir, iw, Some(dr), Some(dw))
                     }
                     _ => (0, 0, Some(0), Some(0)),
                 },
@@ -383,8 +386,10 @@ impl ProcessSource for LinuxProcessSource {
                     cpu_ticks,
                     starttime_ticks: stat.starttime_ticks,
                     io_readable: io_opt.is_some(),
-                    io_read: io.read_bytes,
-                    io_write: io.write_bytes,
+                    io_rchar: io.rchar,
+                    io_wchar: io.wchar,
+                    disk_read_bytes: io.read_bytes,
+                    disk_write_bytes,
                     first_seen,
                 },
             );
@@ -459,8 +464,8 @@ impl ProcessSource for LinuxProcessSource {
                     peak_working_set: status.vm_peak.max(working_set),
                     virtual_size: stat.vsize_bytes,
                     page_faults: stat.minflt.saturating_add(stat.majflt).min(u32::MAX as u64) as u32,
-                    io_read_total: io.read_bytes,
-                    io_write_total: io.write_bytes,
+                    io_read_total: io.rchar,
+                    io_write_total: io.wchar,
                     ..Default::default()
                 },
                 private_ws,
@@ -533,13 +538,13 @@ pub fn classify_app_window(pid: u32, comm: &str, uid: Option<u32>, kernel_proc: 
         "kded6",
         "kded5",
         "ksmserver",
-        "xdg-desktop-portal",
-        "xwaylandvideobridge",
-        "gmenudbusmenuproxy",
+        "xdg-desktop-por",
+        "xwaylandvideobr",
+        "gmenudbusmenupr",
         "kaccess",
-        "kactivitymanagerd",
+        "kactivitymanage",
         "kglobalacceld",
-        "org_kde_powerdevil",
+        "org_kde_powerde",
         "polkit-",
         "ibus-",
         "fcitx",
@@ -644,5 +649,33 @@ mod tests {
         assert!(!classify_app_window(99999, "plasmashell", Some(1000), false));
         assert!(!classify_app_window(99999, "kwin_wayland", Some(1000), false));
         assert!(!classify_app_window(99999, "firefox", Some(0), false));
+        // 15-byte truncated /proc/<pid>/stat comm names
+        assert!(!classify_app_window(99999, "xdg-desktop-por", Some(1000), false));
+        assert!(!classify_app_window(99999, "xwaylandvideobr", Some(1000), false));
+        assert!(!classify_app_window(99999, "gmenudbusmenupr", Some(1000), false));
+        assert!(!classify_app_window(99999, "kactivitymanage", Some(1000), false));
+        assert!(!classify_app_window(99999, "org_kde_powerde", Some(1000), false));
+    }
+
+    #[test]
+    fn parses_proc_io_separating_rchar_wchar_and_disk_bytes() {
+        let sample = "\
+rchar: 12345
+wchar: 67890
+syscr: 11
+syscw: 22
+read_bytes: 4096
+write_bytes: 8192
+cancelled_write_bytes: 1024
+";
+        let io = parse_proc_io(sample);
+        assert_eq!(io.rchar, 12345);
+        assert_eq!(io.wchar, 67890);
+        assert_eq!(io.syscr, 11);
+        assert_eq!(io.syscw, 22);
+        assert_eq!(io.read_bytes, 4096);
+        assert_eq!(io.write_bytes, 8192);
+        assert_eq!(io.cancelled_write_bytes, 1024);
+        assert_eq!(io.write_bytes.saturating_sub(io.cancelled_write_bytes), 7168);
     }
 }

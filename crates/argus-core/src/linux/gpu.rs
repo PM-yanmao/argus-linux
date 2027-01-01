@@ -258,8 +258,11 @@ fn map_engine(name: &str) -> Option<(u32, &'static str)> {
         || lower.contains("enc")
         || lower.contains("jpeg")
         || lower.contains("vcn")
+        || lower.contains("uvd")
     {
         Some((3, "Video"))
+    } else if lower.contains("vce") {
+        Some((1, "Video Encode"))
     } else if lower.contains("copy") || lower.contains("bcs") || lower.contains("dma") {
         Some((2, "Copy"))
     } else if lower.contains("compute") || lower.contains("ccs") {
@@ -307,11 +310,18 @@ pub fn parse_process_drm_fdinfo(text: &str) -> Option<ParsedProcessFdinfo> {
         match k {
             "drm-pdev" => pdev = Some(v.to_owned()),
             "drm-client-id" => client_id = Some(v.to_owned()),
-            "drm-resident-vram" | "drm-resident-vram0" => vram.resident = Some(parse_bytes(v)),
-            "drm-memory-vram" => vram.allocated = Some(parse_bytes(v)),
-            "drm-total-vram" | "drm-total-vram0" => vram.total = parse_bytes(v),
+            "drm-resident-vram" | "drm-resident-vram0" | "drm-resident-local0" => {
+                vram.resident = Some(parse_bytes(v))
+            }
+            "drm-memory-vram" | "drm-memory-local0" => vram.allocated = Some(parse_bytes(v)),
+            "drm-total-vram" | "drm-total-vram0" | "drm-total-local0" => {
+                vram.total = parse_bytes(v)
+            }
             "drm-resident-system" | "drm-resident-system0" => {
                 system.resident = Some(parse_bytes(v))
+            }
+            "drm-memory-system" | "drm-memory-system0" => {
+                system.allocated = Some(parse_bytes(v))
             }
             "drm-total-system" | "drm-total-system0" => system.total = parse_bytes(v),
             "drm-resident-gtt" => gtt.resident = Some(parse_bytes(v)),
@@ -386,15 +396,20 @@ fn accumulate(rates: &mut Rates, prev: &Counters, cur: &mut Counters, dt: f64) {
         let (active, total) = match (p.busy, c.busy, p.total, c.total) {
             (Some(a), Some(b), Some(x), Some(y)) => {
                 if b < a || y <= x {
-                    *c = p.clone();
+                    // Transient out-of-order dip: keep baseline. Genuine reset/wrap (dropped below half): adopt new baseline.
+                    if y >= x / 2 {
+                        *c = p.clone();
+                    }
                     continue;
                 }
                 ((b - a) as f64, (y - x) as f64)
             }
             _ => match (p.ns, c.ns) {
                 (Some(a), Some(b)) if b >= a && dt > 0.0 => ((b - a) as f64, dt),
-                (Some(_), Some(_)) => {
-                    *c = p.clone();
+                (Some(a), Some(b)) => {
+                    if b >= a / 2 {
+                        *c = p.clone();
+                    }
                     continue;
                 }
                 _ => continue,
@@ -480,40 +495,51 @@ pub(super) type Devices = HashMap<(String, String), Counters>;
 pub(super) fn sample_devices(
     slots: &HashSet<String>,
     prev: &mut Devices,
-    dt: Option<f64>,
-) -> (HashMap<String, (u64, u64)>, HashMap<String, [f32; 5]>) {
+    prev_at: &mut Option<Instant>,
+) -> Option<(HashMap<String, (u64, u64)>, HashMap<String, [f32; 5]>)> {
     let mut mem = HashMap::new();
     let mut rates = HashMap::new();
     let mut next = Devices::new();
-    if !slots.is_empty() {
-        for client in &drm_snapshot().clients {
-            let d = &client.data;
-            if !slots.contains(&d.pdev) {
-                continue;
-            }
-            let key = (d.pdev.clone(), d.client_id.clone());
-            if next.contains_key(&key) {
-                continue;
-            }
-            let entry = mem.entry(d.pdev.clone()).or_insert((0u64, 0u64));
-            entry.0 = entry.0.saturating_add(d.dedicated);
-            entry.1 = entry.1.saturating_add(d.shared);
-            let mut cur = d.counters.clone();
-            if let (Some(old), Some(dt)) = (prev.get(&key), dt) {
-                accumulate(rates.entry(d.pdev.clone()).or_default(), old, &mut cur, dt);
-            }
-            next.insert(key, cur);
+    if slots.is_empty() {
+        *prev = next;
+        *prev_at = None;
+        return Some((mem, HashMap::new()));
+    }
+    let snap = drm_snapshot();
+    if *prev_at == Some(snap.at) {
+        return None;
+    }
+    let dt = prev_at
+        .map(|old| snap.at.saturating_duration_since(old).as_nanos() as f64)
+        .filter(|&d| d > 1_000_000.0);
+    *prev_at = Some(snap.at);
+    for client in &snap.clients {
+        let d = &client.data;
+        if !slots.contains(&d.pdev) {
+            continue;
         }
+        let key = (d.pdev.clone(), d.client_id.clone());
+        if next.contains_key(&key) {
+            continue;
+        }
+        let entry = mem.entry(d.pdev.clone()).or_insert((0u64, 0u64));
+        entry.0 = entry.0.saturating_add(d.dedicated);
+        entry.1 = entry.1.saturating_add(d.shared);
+        let mut cur = d.counters.clone();
+        if let (Some(old), Some(dt)) = (prev.get(&key), dt) {
+            accumulate(rates.entry(d.pdev.clone()).or_default(), old, &mut cur, dt);
+        }
+        next.insert(key, cur);
     }
     *prev = next;
-    (
+    Some((
         mem,
         rates
             .into_iter()
             .filter(|(_, r): &(_, Rates)| !r.is_empty())
             .map(|(s, r)| (s, percentages(&r)))
             .collect(),
-    )
+    ))
 }
 
 pub struct LinuxGpuSource {
@@ -521,6 +547,7 @@ pub struct LinuxGpuSource {
     unknown: HashSet<u64>,
     slot_map: HashMap<String, (u64, bool)>,
     prev_engines: HashMap<(u32, u64, String), Counters>,
+    prev_snapshot_at: Option<Instant>,
     last_sample_at: Option<Instant>,
     cached: HashMap<u32, ProcessGpu>,
 }
@@ -532,6 +559,7 @@ impl LinuxGpuSource {
             unknown: HashSet::new(),
             slot_map: super::hardware::drm_pci_slot_map(),
             prev_engines: HashMap::new(),
+            prev_snapshot_at: None,
             last_sample_at: None,
             cached: HashMap::new(),
         }
@@ -546,10 +574,6 @@ impl GpuSource for LinuxGpuSource {
         {
             return self.cached.clone();
         }
-        let dt_ns = self
-            .last_sample_at
-            .map(|last| now.saturating_duration_since(last).as_nanos() as f64)
-            .filter(|&d| d > 1_000_000.0);
         self.last_sample_at = Some(now);
 
         if self.slot_map.is_empty() {
@@ -561,11 +585,21 @@ impl GpuSource for LinuxGpuSource {
             return HashMap::new();
         }
 
+        let snap = drm_snapshot();
+        if self.prev_snapshot_at == Some(snap.at) {
+            return self.cached.clone();
+        }
+        let dt_ns = self
+            .prev_snapshot_at
+            .map(|last| snap.at.saturating_duration_since(last).as_nanos() as f64)
+            .filter(|&d| d > 1_000_000.0);
+        self.prev_snapshot_at = Some(snap.at);
+
         let mapping = super::hardware::nvidia_luids();
         let mut nv_resident = HashSet::new();
         let mut proc_mem: HashMap<u32, (u64, u64)> = HashMap::new();
         let mut cur_engines = HashMap::new();
-        for client in &drm_snapshot().clients {
+        for client in &snap.clients {
             let pid = client.pid;
             let parsed = &client.data;
             let Some(&(luid, _)) = self.slot_map.get(&parsed.pdev) else {
@@ -625,38 +659,38 @@ impl GpuSource for LinuxGpuSource {
                     util,
                 });
             }
+        }
 
-            for nv in cached_nvidia_pmon() {
-                let Some(&luid) = mapping.get(&nv.gpu_idx) else {
+        for nv in cached_nvidia_pmon() {
+            let Some(&luid) = mapping.get(&nv.gpu_idx) else {
+                continue;
+            };
+            let row = out.entry(nv.pid).or_default();
+            if nv.fb_bytes > 0 && !nv_resident.contains(&(nv.pid, luid)) {
+                row.dedicated = Some(row.dedicated.unwrap_or(0).saturating_add(nv.fb_bytes));
+            }
+            // pmon reports SM activity once, even for mixed graphics/compute clients.
+            let engines_to_add = [
+                (0, "SM", nv.sm_pct as f32),
+                (1, "Video Encode", nv.enc_pct as f32),
+                (2, "Video Decode", nv.dec_pct as f32),
+            ];
+            for (node, label, pct) in engines_to_add {
+                if pct <= 0.0 {
                     continue;
-                };
-                let row = out.entry(nv.pid).or_default();
-                if nv.fb_bytes > 0 && !nv_resident.contains(&(nv.pid, luid)) {
-                    row.dedicated = Some(row.dedicated.unwrap_or(0).saturating_add(nv.fb_bytes));
                 }
-                // pmon reports SM activity once, even for mixed graphics/compute clients.
-                let engines_to_add = [
-                    (0, "SM", nv.sm_pct as f32),
-                    (1, "Video Encode", nv.enc_pct as f32),
-                    (2, "Video Decode", nv.dec_pct as f32),
-                ];
-                for (node, label, pct) in engines_to_add {
-                    if pct <= 0.0 {
-                        continue;
-                    }
-                    let engine_name: Arc<str> = Arc::from(label);
-                    if pct > row.util {
-                        row.util = pct;
-                        row.engine = Some((luid, engine_name.clone()));
-                    }
-                    row.engines.push(ProcessGpuEngine {
-                        luid,
-                        physical: 0,
-                        node,
-                        name: engine_name,
-                        util: pct,
-                    });
+                let engine_name: Arc<str> = Arc::from(label);
+                if pct > row.util {
+                    row.util = pct;
+                    row.engine = Some((luid, engine_name.clone()));
                 }
+                row.engines.push(ProcessGpuEngine {
+                    luid,
+                    physical: 0,
+                    node,
+                    name: engine_name,
+                    util: pct,
+                });
             }
         }
         self.cached = out.clone();
@@ -893,5 +927,91 @@ drm-engine-dec:\t1000000 ns
                 },
             ]
         );
+    }
+
+    #[test]
+    fn accumulate_recovers_after_counter_reset_or_wrap() {
+        let mut prev = Counters::new();
+        prev.insert(
+            "render".to_owned(),
+            Counter {
+                busy: Some(1_000),
+                total: Some(2_000),
+                ns: None,
+                capacity: Some(1),
+            },
+        );
+        let mut cur_reset = Counters::new();
+        cur_reset.insert(
+            "render".to_owned(),
+            Counter {
+                busy: Some(100),
+                total: Some(500),
+                ns: None,
+                capacity: Some(1),
+            },
+        );
+        let mut rates = Rates::new();
+        accumulate(&mut rates, &prev, &mut cur_reset, 1_000_000_000.0);
+        assert!(rates.is_empty());
+        // Must keep the new reset baseline rather than restoring the old high counter.
+        assert_eq!(cur_reset["render"].busy, Some(100));
+        assert_eq!(cur_reset["render"].total, Some(500));
+
+        let mut cur_next = Counters::new();
+        cur_next.insert(
+            "render".to_owned(),
+            Counter {
+                busy: Some(350),
+                total: Some(1_000),
+                ns: None,
+                capacity: Some(1),
+            },
+        );
+        accumulate(&mut rates, &cur_reset, &mut cur_next, 1_000_000_000.0);
+        assert!((rates["render"] - 50.0).abs() < 0.01);
+
+        // Also test ns-based counter reset recovery.
+        let mut prev_ns = Counters::new();
+        prev_ns.insert(
+            "gfx".to_owned(),
+            Counter {
+                busy: None,
+                total: None,
+                ns: Some(5_000_000),
+                capacity: Some(1),
+            },
+        );
+        let mut cur_ns_reset = Counters::new();
+        cur_ns_reset.insert(
+            "gfx".to_owned(),
+            Counter {
+                busy: None,
+                total: None,
+                ns: Some(1_000_000),
+                capacity: Some(1),
+            },
+        );
+        let mut rates_ns = Rates::new();
+        accumulate(&mut rates_ns, &prev_ns, &mut cur_ns_reset, 1_000_000_000.0);
+        assert!(rates_ns.is_empty());
+        assert_eq!(cur_ns_reset["gfx"].ns, Some(1_000_000));
+    }
+
+    #[test]
+    fn parses_i915_local0_and_legacy_amd_engines() {
+        let i915 = "\
+drm-driver:\ti915
+drm-client-id:\t9
+drm-pdev:\t0000:03:00.0
+drm-resident-local0:\t512 MiB
+drm-memory-system0:\t64 MiB
+";
+        let parsed = parse_process_drm_fdinfo(i915).unwrap();
+        assert_eq!(parsed.dedicated, 512 * 1024 * 1024);
+        assert_eq!(parsed.shared, 64 * 1024 * 1024);
+
+        assert_eq!(map_engine("uvd"), Some((3, "Video")));
+        assert_eq!(map_engine("vce"), Some((1, "Video Encode")));
     }
 }

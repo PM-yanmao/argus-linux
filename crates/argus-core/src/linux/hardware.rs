@@ -16,11 +16,11 @@ use crate::hardware::disk_details::{
     DiskDetails, DiskIdentity, DiskQuery, DiskQueryState, DiskQueryStatus, PcieLink, PcieLinkRate,
 };
 use crate::hardware::{
-    BatteryInfo, BatteryStats, CoreTemperature, CpuCoreSensors, CpuFanReading, CpuInfo, CpuMetric,
-    CpuMetricKind, CpuPower, CpuSensorSource, CpuSensors, CpuThread, DiskInfo, DiskStats,
-    GpuDetails, GpuInfo, GpuStats, GpuUtilSource, Hardware, IntegratedGpuSensors, L3Cache,
-    MemoryInfo, MemorySensors, MemorySlot, MemoryTemperature, NicInfo, NicStats, NpuStats,
-    SensorState,
+    BatteryInfo, BatteryStats, CcdTemperature, CoreTemperature, CpuCoreSensors, CpuFanReading,
+    CpuInfo, CpuMetric, CpuMetricKind, CpuPower, CpuSensorSource, CpuSensors, CpuThread, DiskInfo,
+    DiskStats, GpuDetails, GpuInfo, GpuStats, GpuUtilSource, Hardware, IntegratedGpuSensors,
+    L3Cache, MemoryInfo, MemorySensors, MemorySlot, MemoryTemperature, NicInfo, NicStats,
+    NpuStats, SensorState,
 };
 
 #[derive(Default)]
@@ -106,6 +106,7 @@ pub struct LinuxHardwareSource {
     hwmon_cpu_temp: Option<PathBuf>,
     hwmon_cpu_crit: Option<PathBuf>,
     hwmon_core_temps: Vec<CoreTempNode>,
+    hwmon_ccd_temps: Vec<(u8, PathBuf)>,
     hwmon_fans: Vec<(String, PathBuf)>,
     hwmon_mem_temps: Vec<MemoryTempNode>,
     spd: Vec<super::spd::Profile>,
@@ -151,13 +152,15 @@ impl LinuxHardwareSource {
             hwmon_cpu_temp,
             hwmon_cpu_crit,
             hwmon_core_temps,
+            hwmon_ccd_temps,
             hwmon_fans,
             hwmon_mem_temps,
+            has_spd5118,
             hwmon_cpu_power_uw,
             hwmon_soc_power_uw,
         ) = discover_hwmon();
         let mut spd = Vec::new();
-        let memory_info = Arc::new(read_memory_info(mem_total, !hwmon_mem_temps.is_empty(), &mut spd));
+        let memory_info = Arc::new(read_memory_info(mem_total, has_spd5118, &mut spd));
         let (rapl_pkg, rapl_cores, rapl_uncore, rapl_dram, rapl_psys) = discover_rapl();
         let gpu_topology = gpu_topology();
         let gpu_cards = discover_drm_gpus(mem_total);
@@ -172,6 +175,7 @@ impl LinuxHardwareSource {
             hwmon_cpu_temp,
             hwmon_cpu_crit,
             hwmon_core_temps,
+            hwmon_ccd_temps,
             hwmon_fans,
             hwmon_mem_temps,
             hwmon_cpu_power_uw,
@@ -400,9 +404,15 @@ fn read_spd5118_eeproms(profiles: &mut Vec<super::spd::Profile>) -> (Option<Stri
             continue;
         };
         let mut buf = [0u8; 512];
-        let Ok(n) = file.read(&mut buf[..128]) else {
-            continue;
-        };
+        let mut n = 0usize;
+        while n < 128 {
+            match file.read(&mut buf[n..128]) {
+                Ok(0) => break,
+                Ok(k) => n += k,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => break,
+            }
+        }
         if n < 4 {
             continue;
         }
@@ -720,13 +730,13 @@ fn read_cpu_info() -> CpuDiscovery {
     if let Some(khz) = read_u64(Path::new(
         "/sys/devices/system/cpu/cpu0/cpufreq/base_frequency",
     )) {
-        info.base_mhz = (khz / 1000) as u32;
+        info.base_mhz = ((khz + 500) / 1000) as u32;
         info.base_source = Some("windows");
     } else if let Some(khz) = read_u64(Path::new(
         "/sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq",
     )) && info.base_mhz == 0
     {
-        info.base_mhz = (khz / 1000) as u32;
+        info.base_mhz = ((khz + 500) / 1000) as u32;
         info.base_source = Some("windows");
     }
 
@@ -888,7 +898,7 @@ fn read_core_mhz(logical: u32) -> (Option<u32>, Vec<u32>) {
         let p2 = format!("/sys/devices/system/cpu/cpu{cpu}/cpufreq/cpuinfo_cur_freq");
         let mhz = read_u64(Path::new(&p1))
             .or_else(|| read_u64(Path::new(&p2)))
-            .map(|khz| (khz / 1000) as u32)
+            .map(|khz| ((khz + 500) / 1000) as u32)
             .unwrap_or(0);
         if mhz > 0 {
             sum += mhz as u64;
@@ -937,20 +947,34 @@ fn discover_hwmon() -> (
     Option<PathBuf>,
     Option<PathBuf>,
     Vec<CoreTempNode>,
+    Vec<(u8, PathBuf)>,
     Vec<(String, PathBuf)>,
     Vec<MemoryTempNode>,
+    bool,
     Option<PathBuf>,
     Option<PathBuf>,
 ) {
     let mut cpu_temp: Option<(u8, PathBuf, Option<PathBuf>)> = None;
     let mut core_temps = Vec::new();
+    let mut ccd_temps = Vec::new();
     let mut fans = Vec::new();
     let mut mem_temps = Vec::new();
+    let mut has_spd5118 = false;
     let mut cpu_power_uw: Option<PathBuf> = None;
     let mut soc_power_uw: Option<PathBuf> = None;
 
     let Ok(entries) = fs::read_dir("/sys/class/hwmon") else {
-        return (None, None, core_temps, fans, mem_temps, cpu_power_uw, soc_power_uw);
+        return (
+            None,
+            None,
+            core_temps,
+            ccd_temps,
+            fans,
+            mem_temps,
+            has_spd5118,
+            cpu_power_uw,
+            soc_power_uw,
+        );
     };
     let mut dirs: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
     dirs.sort();
@@ -959,7 +983,7 @@ fn discover_hwmon() -> (
         let name = read_trimmed(&dir.join("name")).unwrap_or_default();
         let priority = match name.as_str() {
             "coretemp" | "k10temp" | "zenpower" | "zenpower3" | "zenpower5"
-            | "amd_energy" | "zenergy" | "family17h_power" | "cpu_thermal" => 3,
+            | "amd_energy" | "zenergy" | "fam15h_power" | "cpu_thermal" => 3,
             "acpitz" | "thinkpad" | "asus" => 1,
             _ => 0,
         };
@@ -975,7 +999,7 @@ fn discover_hwmon() -> (
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default();
             if (name.starts_with("zenpower")
-                || name == "family17h_power"
+                || name == "fam15h_power"
                 || name == "amd_energy"
                 || name == "zenergy")
                 && fname.starts_with("power")
@@ -1017,6 +1041,9 @@ fn discover_hwmon() -> (
             let lower = label.to_ascii_lowercase();
 
             if matches!(name.as_str(), "spd5118" | "jc42") {
+                if name == "spd5118" {
+                    has_spd5118 = true;
+                }
                 let address = parse_i2c_address(&dir).unwrap_or(mem_temps.len() as u8);
                 mem_temps.push(MemoryTempNode {
                     address,
@@ -1026,10 +1053,9 @@ fn discover_hwmon() -> (
             }
 
             if priority > 0 {
-                let bonus = if lower.contains("package")
-                    || lower.contains("tctl")
-                    || lower.contains("tdie")
-                {
+                let bonus = if lower.contains("tdie") {
+                    3
+                } else if lower.contains("package") || lower.contains("tctl") {
                     2
                 } else if lower.contains("cpu") {
                     1
@@ -1063,11 +1089,7 @@ fn discover_hwmon() -> (
                     && let Ok(ccd_idx) = ccd_str.trim().parse::<u32>()
                     && ccd_idx >= 1
                 {
-                    core_temps.push(CoreTempNode {
-                        package_id: 0,
-                        hw_core_id: ccd_idx - 1,
-                        path: fpath,
-                    });
+                    ccd_temps.push(((ccd_idx - 1) as u8, fpath));
                 }
             }
         }
@@ -1077,7 +1099,17 @@ fn discover_hwmon() -> (
         Some((_, p, c)) => (Some(p), c),
         None => (None, None),
     };
-    (pkg_path, crit_path, core_temps, fans, mem_temps, cpu_power_uw, soc_power_uw)
+    (
+        pkg_path,
+        crit_path,
+        core_temps,
+        ccd_temps,
+        fans,
+        mem_temps,
+        has_spd5118,
+        cpu_power_uw,
+        soc_power_uw,
+    )
 }
 
 fn discover_rapl() -> (
@@ -1093,7 +1125,10 @@ fn discover_rapl() -> (
     };
     let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
     // Prefer `intel-rapl:` over `intel-rapl-mmio:` so counters stay consistent.
-    paths.sort();
+    paths.sort_by_key(|p| {
+        let name = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
+        (name.starts_with("intel-rapl-mmio"), name.to_owned())
+    });
 
     let mut pkg = None;
     let mut cores = None;
@@ -1304,7 +1339,11 @@ fn discover_drm_gpus(mem_total: u64) -> Vec<DrmGpu> {
             .or_else(|| nv_match.map(|r| r.mem_total).filter(|&v| v > 0))
             .unwrap_or(0);
         let gtt_total = read_u64(&dev.join("mem_info_gtt_total")).unwrap_or(0);
-        let intel_integrated = vendor == "0x8086" && vram_total == 0;
+        let intel_integrated = vendor == "0x8086"
+            && vram_total == 0
+            && pci_slot
+                .as_deref()
+                .is_none_or(|s| s.ends_with(":00:02.0"));
         let shared_total = if gtt_total > 0 {
             gtt_total
         } else if intel_integrated {
@@ -1699,6 +1738,7 @@ fn sample_gpus(
                 for gt in &mut card.xe_gts {
                     gt.prev_idle_ms = None;
                 }
+                stats.low_power = true;
                 return stats;
             }
             let mut details = GpuDetails::default();
@@ -1729,10 +1769,9 @@ fn sample_gpus(
                     .copy_from_slice(&loads[..card.info.engines.len()]);
                 stats.util = stats.engines.iter().copied().fold(0f32, f32::max);
             }
-            if card.driver == "xe" {
-                let Some(gt0) = card.xe_gts.first() else {
-                    return stats;
-                };
+            if card.driver == "xe"
+                && let Some(gt0) = card.xe_gts.first()
+            {
                 let freq_dir = gt0.freq_dir.clone();
                 let gt_busy: Vec<_> = card
                     .xe_gts
@@ -2407,19 +2446,25 @@ fn read_wifi_link_speeds(iface: &str) -> Option<(u64, u64)> {
         return None;
     }
     let text = String::from_utf8_lossy(&out.stdout);
-    let parse_mbps = |line: &str| -> Option<u64> {
+    let parse_bps = |line: &str| -> Option<u64> {
         let rest = line.split_once(':')?.1.trim();
-        let num = rest.split_whitespace().next()?.parse::<f64>().ok()?;
-        (num.is_finite() && num > 0.0).then(|| (num * 1_000_000.0).round() as u64)
+        let mut parts = rest.split_whitespace();
+        let num = parts.next()?.parse::<f64>().ok()?;
+        let scale = match parts.next().map(|u| u.to_ascii_lowercase()).as_deref() {
+            Some("gbit/s") => 1_000_000_000.0,
+            Some("kbit/s") => 1_000.0,
+            _ => 1_000_000.0,
+        };
+        (num.is_finite() && num > 0.0).then(|| (num * scale).round() as u64)
     };
     let mut rx = 0u64;
     let mut tx = 0u64;
     for line in text.lines() {
         let trimmed = line.trim();
         if trimmed.starts_with("rx bitrate:") {
-            rx = parse_mbps(trimmed).unwrap_or(0);
+            rx = parse_bps(trimmed).unwrap_or(0);
         } else if trimmed.starts_with("tx bitrate:") {
-            tx = parse_mbps(trimmed).unwrap_or(0);
+            tx = parse_bps(trimmed).unwrap_or(0);
         }
     }
     (rx > 0 || tx > 0).then_some((rx, tx))
@@ -3065,14 +3110,28 @@ impl HardwareSource for LinuxHardwareSource {
             })
             .collect();
 
+        let ccd_temperatures: Vec<CcdTemperature> = self
+            .hwmon_ccd_temps
+            .iter()
+            .filter_map(|(index, path)| {
+                let celsius = read_trimmed(path).and_then(|s| parse_hwmon_temp_millic(&s))?;
+                Some(CcdTemperature {
+                    index: *index,
+                    celsius,
+                })
+            })
+            .collect();
+
         let cpu_sensors = (cpu_temp.is_some()
             || !core_temperatures.is_empty()
+            || !ccd_temperatures.is_empty()
             || !board_fans.is_empty()
             || !metrics.is_empty())
         .then_some(CpuSensors {
             state: SensorState::Ready,
             package_celsius: cpu_temp,
             core_temperatures,
+            ccd_temperatures,
             package_watts: power.package,
             metrics,
             cores: core_sensors,
@@ -3131,17 +3190,18 @@ impl HardwareSource for LinuxHardwareSource {
             .is_none_or(|t| now.saturating_duration_since(t) >= super::gpu::SAMPLE_MIN_INTERVAL)
         {
             self.gpu_changed = self.gpu_topology != gpu_topology();
-            let dt_ns = self
-                .fdinfo_at
-                .map(|t| now.saturating_duration_since(t).as_nanos() as f64);
             let slots: HashSet<String> = self
                 .gpu_cards
                 .iter()
                 .filter(|c| !is_pci_device_suspended(&c.dev_path))
                 .filter_map(|c| c.pci_slot.clone())
                 .collect();
-            (self.cached_fdinfo,self.cached_fdinfo_util)=super::gpu::sample_devices(&slots,&mut self.prev_fdinfo_engines,dt_ns);
-            self.fdinfo_at = Some(now);
+            if let Some((mem, util)) =
+                super::gpu::sample_devices(&slots, &mut self.prev_fdinfo_engines, &mut self.fdinfo_at)
+            {
+                self.cached_fdinfo = mem;
+                self.cached_fdinfo_util = util;
+            }
         }
 
         let mut hw = Hardware {
@@ -3321,10 +3381,9 @@ fn sample_npus(npus: &mut [AccelNpu], now: Instant) -> Vec<NpuStats> {
                         let busy_us = (c - p) as f64;
                         Some(((busy_us / dt_us) * 100.0).clamp(0.0, 100.0) as f32)
                     } else {
-                        Some(0.0)
+                        None
                     }
                 }
-                (Some(_), None, _) => Some(0.0),
                 _ => None,
             };
             if cur.is_some() {
@@ -3379,7 +3438,7 @@ pub(crate) fn drm_pci_slot_map() -> HashMap<String, (u64, bool)> {
         let uevent = parse_uevent(&dev.join("uevent"));
         if let Some(slot) = uevent.get("PCI_SLOT_NAME") {
             let vram = read_u64(&dev.join("mem_info_vram_total")).unwrap_or(0);
-            map.insert(slot.clone(), (luid, vram == 0));
+            map.insert(normalize_pci_bus_id(slot), (luid, vram == 0));
         }
     }
     map

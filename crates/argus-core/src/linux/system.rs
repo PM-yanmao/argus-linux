@@ -424,9 +424,13 @@ impl SystemSource for LinuxSystemSource {
                 .cached
                 .saturating_add(mem.buffers)
                 .saturating_add(mem.sreclaimable);
+            let modified = mem.dirty.saturating_add(mem.writeback);
             stats.memory_lists = Some(crate::system::MemoryLists {
-                modified: mem.dirty.saturating_add(mem.writeback),
-                standby: stats.cached.saturating_sub(mem.shmem),
+                modified,
+                standby: stats
+                    .cached
+                    .saturating_sub(mem.shmem)
+                    .saturating_sub(modified),
                 free: mem.mem_free,
             });
             stats.kernel_paged = if mem.sreclaimable > 0 || mem.sunreclaim > 0 {
@@ -443,20 +447,6 @@ impl SystemSource for LinuxSystemSource {
                     .and_then(|s| s.parse::<u64>().ok())
             {
                 stats.handle_count = used.min(u32::MAX as u64) as u32;
-            }
-
-            if let Ok(zram) = fs::read_to_string("/sys/block/zram0/mm_stat") {
-                let mut it = zram
-                    .split_whitespace()
-                    .filter_map(|s| s.parse::<u64>().ok());
-                if let (Some(orig), Some(compr)) = (it.next(), it.next())
-                    && orig > 0
-                {
-                    stats.memory_compression = Some(crate::system::MemoryCompression {
-                        resident: compr,
-                        stored: orig,
-                    });
-                }
             }
 
             let commit_limit = if mem.commit_limit > 0 {

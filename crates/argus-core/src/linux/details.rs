@@ -26,18 +26,28 @@ fn format_cmdline(bytes: &[u8]) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join(" "))
 }
 
-fn lookup_username(uid: u32) -> Option<String> {
-    let text = fs::read_to_string("/etc/passwd").ok()?;
+fn lookup_username_in(text: &str, uid: u32) -> Option<String> {
     for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
         let mut fields = line.split(':');
-        let name = fields.next()?;
-        let _pw = fields.next()?;
-        let uid_str = fields.next()?;
+        let Some(name) = fields.next() else { continue };
+        let Some(_pw) = fields.next() else { continue };
+        let Some(uid_str) = fields.next() else {
+            continue;
+        };
         if uid_str.parse::<u32>().ok() == Some(uid) {
             return Some(name.to_owned());
         }
     }
     None
+}
+
+fn lookup_username(uid: u32) -> Option<String> {
+    let text = fs::read_to_string("/etc/passwd").ok()?;
+    lookup_username_in(&text, uid)
 }
 
 fn parse_status_uids(text: &str) -> Option<(u32, u32)> {
@@ -147,13 +157,20 @@ pub fn query_instance(pid: u32, create_time: ProcessBirthMs, path: Option<&str>)
         .and_then(read_nice)
         .map(nice_to_priority_class);
 
-    let exe_path = fs::read_link(format!("{dir}/exe")).ok();
-    let version = exe_path
+    let exe_path = fs::read_link(format!("{dir}/exe"))
+        .ok()
+        .or_else(|| path.map(std::path::PathBuf::from));
+    let clean_exe_path = exe_path.as_deref().map(|p| {
+        p.to_str()
+            .and_then(|s| s.strip_suffix(" (deleted)"))
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| p.to_path_buf())
+    });
+    let version = clean_exe_path
         .as_deref()
         .map(super::package::package_version)
         .unwrap_or_default();
-    let exe_path = exe_path.or_else(|| path.map(std::path::PathBuf::from));
-    let architecture = exe_path.as_deref().and_then(read_elf_arch);
+    let architecture = clean_exe_path.as_deref().and_then(read_elf_arch);
 
     ProcessDetails {
         pid,
@@ -165,5 +182,24 @@ pub fn query_instance(pid: u32, create_time: ProcessBirthMs, path: Option<&str>)
         architecture,
         priority_class,
         version,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lookup_username_skips_comments_and_blank_lines() {
+        let passwd = "\
+# comment line
+
+malformed_line
+root:x:0:0:root:/root:/bin/bash
+alice:x:1000:1000:Alice:/home/alice:/bin/bash
+";
+        assert_eq!(lookup_username_in(passwd, 0).as_deref(), Some("root"));
+        assert_eq!(lookup_username_in(passwd, 1000).as_deref(), Some("alice"));
+        assert_eq!(lookup_username_in(passwd, 9999), None);
     }
 }
