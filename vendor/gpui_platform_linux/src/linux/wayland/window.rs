@@ -113,6 +113,7 @@ pub struct WaylandWindowState {
     children: FxHashMap<ObjectId, bool>,
     pub surface: wl_surface::WlSurface,
     app_id: Option<String>,
+    title: Option<String>,
     appearance: WindowAppearance,
     kde_blur: Option<org_kde_kwin_blur::OrgKdeKwinBlur>,
     background_effects: Option<ext_background_effect_surface_v1::ExtBackgroundEffectSurfaceV1>,
@@ -598,8 +599,9 @@ impl WaylandWindowState {
             WgpuRenderer::new(gpu_context, &raw_window, config, compositor_gpu)?
         };
 
+        let title = options.titlebar.and_then(|bar| bar.title).map(|t| t.to_string());
         if let WaylandSurfaceState::Xdg(ref xdg_state) = surface_state {
-            if let Some(title) = options.titlebar.and_then(|titlebar| titlebar.title) {
+            if let Some(title) = &title {
                 xdg_state.toplevel.set_title(title.to_string());
             }
 
@@ -621,6 +623,7 @@ impl WaylandWindowState {
             children: FxHashMap::default(),
             surface,
             app_id: options.app_id,
+            title,
             kde_blur: None,
             background_effects: None,
             viewport,
@@ -762,6 +765,7 @@ mod presentation_state_tests {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FrameLoop {
+    Withdrawn,
     Unconfigured,
     Ticking,
     RescheduleRequested,
@@ -980,6 +984,9 @@ impl WaylandWindowStatePtr {
     }
 
     fn complete_frame(&self) {
+        if matches!(self.frame_loop.get(), FrameLoop::Withdrawn | FrameLoop::Unconfigured) {
+            return;
+        }
         let mut state = self.state.borrow_mut();
 
         let frame_loop = self.frame_loop.get();
@@ -1055,7 +1062,7 @@ impl WaylandWindowStatePtr {
     }
 
     pub fn is_configured(&self) -> bool {
-        self.frame_loop.get() != FrameLoop::Unconfigured
+        !matches!(self.frame_loop.get(), FrameLoop::Withdrawn | FrameLoop::Unconfigured)
     }
 
     pub fn schedule_frame(&self) {
@@ -1106,6 +1113,12 @@ impl WaylandWindowStatePtr {
 
     pub fn handle_xdg_surface_event(&self, event: xdg_surface::Event) {
         if let xdg_surface::Event::Configure { serial } = event {
+            if self.frame_loop.get() == FrameLoop::Withdrawn {
+                let mut state = self.state.borrow_mut();
+                state.surface_state.ack_configure(serial);
+                state.in_progress_configure = None;
+                return;
+            }
             {
                 let mut state = self.state.borrow_mut();
                 if let Some(window_controls) = state.in_progress_window_controls.take() {
@@ -1945,6 +1958,7 @@ impl PlatformWindow for WaylandWindow {
     }
 
     fn set_title(&mut self, title: &str) {
+        self.borrow_mut().title = Some(title.to_owned());
         if let Some(toplevel) = self.borrow().surface_state.toplevel() {
             toplevel.set_title(title.to_string());
         }
@@ -1980,6 +1994,41 @@ impl PlatformWindow for WaylandWindow {
             .borrow()
             .as_ref()
             .is_some_and(|ctx| ctx.supports_dual_source_blending())
+    }
+
+    fn set_tray_hidden(&self, hidden: bool) -> bool {
+        let mut state = self.borrow_mut();
+        let Some(toplevel) = state.surface_state.toplevel().cloned() else {
+            return false;
+        };
+        if hidden == (self.0.frame_loop.get() == FrameLoop::Withdrawn) {
+            return true;
+        }
+        if hidden {
+            self.0.frame_loop.set(FrameLoop::Withdrawn);
+            state.visibility = WindowVisibility::Hidden;
+            state.pending_frame_callback = None;
+            state.surface.attach(None, 0, 0);
+        } else {
+            // Remapping requires a bufferless commit and a fresh configure.
+            self.0.frame_loop.set(FrameLoop::Unconfigured);
+            state.presentation = PresentationState::Unpresented;
+            state.redraw_requested = true;
+            if let Some(title) = &state.title {
+                toplevel.set_title(title.clone());
+            }
+            if let Some(id) = &state.app_id {
+                toplevel.set_app_id(id.clone());
+            }
+            if state.maximized {
+                toplevel.set_maximized();
+            }
+            if state.fullscreen {
+                toplevel.set_fullscreen(None);
+            }
+        }
+        state.surface.commit();
+        true
     }
 
     fn minimize(&self) {
@@ -2066,6 +2115,9 @@ impl PlatformWindow for WaylandWindow {
     }
 
     fn draw(&self, scene: &Scene) {
+        if !self.0.is_configured() {
+            return;
+        }
         let mut state = self.borrow_mut();
         let state = &mut *state;
         let Some(renderer) = &mut state.renderer else {

@@ -1680,6 +1680,16 @@ impl PlatformWindow for X11Window {
             .unwrap_or_default()
     }
 
+    fn set_tray_hidden(&self, hidden: bool) -> bool {
+        let connection = &self.0.xcb;
+        let request = if hidden {
+            connection.unmap_window(self.0.x_window)
+        } else {
+            connection.map_window(self.0.x_window)
+        };
+        check_reply(|| "X11 tray visibility change failed.", request).is_ok()
+    }
+
     fn minimize(&self) {
         let state = self.0.state.borrow();
         const WINDOW_ICONIC_STATE: u32 = 3;

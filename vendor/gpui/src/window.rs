@@ -7957,6 +7957,15 @@ impl Window {
         self.platform_window.minimize();
     }
 
+    /// Hide a resident window without leaving a minimized taskbar entry.
+    pub fn set_tray_hidden(&mut self, hidden: bool, cx: &mut App) -> bool {
+        if !self.platform_window.set_tray_hidden(hidden) {
+            return false;
+        }
+        self.refresh_visibility(cx);
+        true
+    }
+
     /// Toggle full screen status on the current window at the platform level.
     pub fn toggle_fullscreen(&self) {
         self.platform_window.toggle_fullscreen();

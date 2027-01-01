@@ -1225,9 +1225,7 @@ impl Desktop {
             self.quit_when_settled(cx);
             return;
         }
-        // Keep auxiliary editors and live monitor windows attached to their owner.
-        if cx.windows().iter().any(|w| *w != window.window_handle()) {
-            window.minimize_window();
+        if crate::shell::tray::is_parked() {
             return;
         }
         let Some(restore) = crate::shell::tray::park() else {
@@ -1240,14 +1238,36 @@ impl Desktop {
         crate::window_state::flush();
         prefs::flush(Duration::from_secs(2));
         crate::shell::started_hidden(false);
-        host.bind_window(0);
         host.app().sampler.send(crate::sampler::Control::Refresh);
+        // Live monitors and editors keep their GPUI owner while the main
+        // window is withdrawn from the compositor and the task switcher.
+        let main = window.window_handle();
+        if cx.windows().iter().any(|w| *w != main) && window.set_tray_hidden(true, cx) {
+            cx.spawn(async move |_, cx| {
+                let _ = restore.recv().await;
+                cx.update(|cx| {
+                    if host.exit_code().is_some() {
+                        cx.quit();
+                        return;
+                    }
+                    let _ = main.update(cx, |_, window, cx| {
+                        window.set_tray_hidden(false, cx);
+                        window.activate_window();
+                        window.refresh();
+                        crate::shell::presented(true);
+                        host.app().sampler.send(crate::sampler::Control::Refresh);
+                    });
+                });
+            }).detach();
+            return;
+        }
+        host.bind_window(0);
         let mut options = self.options.clone();
         options.hidden = false;
         options.page = self.nav.page.as_str().to_owned();
         cx.set_quit_mode(QuitMode::Explicit);
         // The tray and sampler live on Host. Recreate window-bound GPUI entities
-        // only after an activation, including on Wayland without an unmap API.
+        // only after an activation when no auxiliary windows need the owner.
         window.remove_window();
         cx.spawn(async move |_, cx| {
             let _ = restore.recv().await;
