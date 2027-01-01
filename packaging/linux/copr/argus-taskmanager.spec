@@ -3,7 +3,7 @@
 
 Name:           argus-taskmanager
 Version:        0.10.1
-Release:        11%{?dist}
+Release:        12%{?dist}
 Summary:        Native system monitor and task manager
 License:        AGPL-3.0-or-later
 URL:            https://github.com/PM-yanmao/argus-linux
@@ -124,6 +124,9 @@ fi
 %{_datadir}/icons/hicolor/256x256/apps/dev.argus.taskmanager.png
 
 %changelog
+* Fri Jan 01 2027 PM-yanmao <48381226+PM-yanmao@users.noreply.github.com> - 0.10.1-12
+- Keep monitors running when closing to the tray and align Plasma panel widgets with the editor.
+
 * Fri Jan 01 2027 PM-yanmao <48381226+PM-yanmao@users.noreply.github.com> - 0.10.1-11
 - Initial Fedora COPR source build packaging.
 - Add Wayland GlobalShortcuts portal support, OS-neutral copy, affinity fixes,

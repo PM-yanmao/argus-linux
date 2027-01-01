@@ -258,6 +258,12 @@ jobs:
           Choose amd64/x86_64 for Intel and AMD PCs, or arm64/aarch64 for 64-bit ARM Linux.
           ARM64 packages are built and tested on native CI runners. Physical ARM desktop and GPU testing is pending.
 
+          ### v0.10.1-linux.12
+
+          - 开启关闭到托盘时，即使桌面监控仍在运行，关闭主窗口也会从任务栏移除它。点击托盘图标即可恢复。 / Closing to the tray removes the main window from the taskbar while keeping desktop monitoring active. Click the tray icon to restore it.
+          - KDE Plasma 6 面板监控与编辑器共用布局，支持图形、背景、间距、分组和网络速率自适应排版。 / KDE Plasma 6 panel monitors share the editor layout for graphs, backgrounds, spacing, grouping and adaptive network rates.
+          - 其他桌面环境会禁用小组件并保留偏好，欢迎社区贡献支持。 / Other desktops keep saved widget preferences with widgets disabled. Contributions for other desktops are welcome.
+
           ### v0.10.1-linux.11
 
           - **Linux 体验与修复**：支持 Wayland 全局热键（XDG Desktop Portal `GlobalShortcuts`，默认 `Ctrl+Alt+M`）；修复核心亲和性“全部核心”误报为“无法读取”与 `EINVAL`；无可用系统托盘时点击关闭按钮直接正常退出；补齐进程 `command_line`/`architecture`、启动项发布者推断、线程 `wchan` 等待原因、显示器信息等；优化 `zh-CN`/`en-US` 跨平台“系统”通用文案并隐藏 Windows 专属提示。 / Wayland global hotkeys via XDG `GlobalShortcuts` portal (default `Ctrl+Alt+M`); fix affinity normalization and `EINVAL`; quit cleanly on close when no tray is available; add Linux `command_line`/`architecture`, startup publisher, thread `wchan`, display info; refine OS-neutral `zh-CN`/`en-US` copy and hide Windows-only hints.
@@ -313,7 +319,11 @@ jobs:
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$TAG" release-assets/* --repo "$GITHUB_REPOSITORY" --clobber
           else
-            gh release create "$TAG" release-assets/* \
+            flags=()
+            if [ "$TAG" = "v0.10.1-linux.12" ]; then
+              flags+=(--prerelease)
+            fi
+            gh release create "$TAG" "${flags[@]}" release-assets/* \
               --repo "$GITHUB_REPOSITORY" \
               --target "$GITHUB_SHA" --title "Argus Linux ${TAG}" \
               --notes-file notes.md
