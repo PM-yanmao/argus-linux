@@ -419,6 +419,7 @@
     "noWarnings": "Yok",
     "healthMissing": {
       "accessDenied": "Disk sağlığı bilgilerine erişim reddedildi.",
+      "restartAsRoot": "Disk sağlığını okumak için yetkiniz yok. Ayarlar → İzinler bölümünde “Restart as root” seçeneğini seçip yeniden deneyin.",
       "unsupported": "Cihaz veya sürücü okunabilir disk sağlığı bilgisi sağlamıyor.",
       "unavailable": "Disk sağlığı bilgileri geçici olarak kullanılamıyor.",
       "invalidData": "Cihaz geçersiz disk sağlığı verisi döndürdü.",

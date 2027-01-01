@@ -419,6 +419,7 @@
     "noWarnings": "Keine",
     "healthMissing": {
       "accessDenied": "Der Zugriff auf Informationen zum Festplattenzustand wurde verweigert.",
+      "restartAsRoot": "Zum Lesen der Laufwerksdaten fehlen Berechtigungen. Wähle unter Einstellungen → Berechtigungen „Restart as root“ und versuche es erneut.",
       "unsupported": "Das Gerät oder der Treiber stellt keine lesbaren Informationen zum Festplattenzustand bereit.",
       "unavailable": "Informationen zum Festplattenzustand sind vorübergehend nicht verfügbar.",
       "invalidData": "Das Gerät hat ungültige Daten zum Festplattenzustand zurückgegeben.",

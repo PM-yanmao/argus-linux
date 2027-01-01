@@ -407,6 +407,7 @@
     "noWarnings": "无",
     "healthMissing": {
       "accessDenied": "读取磁盘健康信息时访问被拒绝。",
+      "restartAsRoot": "权限不足，无法读取磁盘健康信息。请在“设置 → 权限”中点击“以管理员权限重启”，授权后重试。",
       "unsupported": "设备或驱动未提供可读取的磁盘健康信息。",
       "unavailable": "磁盘健康信息暂不可用。",
       "invalidData": "设备返回的磁盘健康数据无效。",

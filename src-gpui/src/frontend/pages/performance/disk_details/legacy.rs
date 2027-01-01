@@ -189,10 +189,7 @@ impl Desktop {
             status.query == DiskQuery::Service && status.state != DiskQueryState::Ready
         }) {
             body = body.child(self.disk_note(
-                label(&format!(
-                    "performance.disk.healthMissing.{}",
-                    status.state.as_str()
-                )),
+                self.disk_health_missing(status.state.as_str()),
                 Some(status),
             ));
         }

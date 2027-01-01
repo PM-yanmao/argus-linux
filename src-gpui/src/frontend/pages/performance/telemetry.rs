@@ -198,7 +198,7 @@ fn extent(values: impl Iterator<Item = f64>, digits: usize, unit: &str) -> Optio
     let high = reading(list.iter().copied().reduce(f64::max), digits);
     Some(range(low, high, unit))
 }
-/// Mean of a Windows idle class across logical processors, or none if any lacks it.
+/// Mean of a OS idle class across logical processors, or none if any lacks it.
 fn os_idle(idle: &[argus_core::hardware::CpuIdle], key: &str) -> Option<f64> {
     let get = |value: &argus_core::hardware::CpuIdle| match key {
         "c1" => value.c1,
@@ -1098,7 +1098,7 @@ impl Desktop {
         }
         self.reading_grid(readings, width.min(320.))
     }
-    /// SMU residency averaged over the cores when the driver maps it, else the Windows classes.
+    /// SMU residency averaged over the cores when the driver maps it, else the OS idle classes.
     fn idle_summary(
         &self,
         sensors: Option<&model::PresentedCpuSensors>,
@@ -1137,12 +1137,12 @@ impl Desktop {
         parts.iter().any(Option::is_some).then(|| {
             tr!(
                 "performance.cpu.idleSummary",
-                source = "Windows",
+                source = if cfg!(target_os = "linux") { "Linux" } else { "Windows" },
                 values = join(parts)
             )
         })
     }
-    /// Windows idle classes averaged over the logical processors, then SMU residency per core.
+    /// OS idle classes averaged over the logical processors, then SMU residency per core.
     fn idle_states(
         &self,
         sensors: Option<&model::PresentedCpuSensors>,

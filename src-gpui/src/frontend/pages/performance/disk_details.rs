@@ -16,6 +16,25 @@ use argus_view_logic::disk_health_sheet::{
 use widgets::ButtonExt as _;
 mod legacy;
 
+#[cfg(target_os = "linux")]
+fn suggest_disk_elevation(state: &str, elevated: bool) -> bool {
+    !elevated && state == DiskQueryState::AccessDenied.as_str()
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod linux_permission_tests {
+    use super::suggest_disk_elevation;
+
+    #[test]
+    fn only_suggest_elevation_for_unprivileged_access_denied() {
+        assert!(suggest_disk_elevation("accessDenied", false));
+        assert!(!suggest_disk_elevation("accessDenied", true));
+        for state in ["unsupported", "smartDisabled", "invalidData", "unavailable"] {
+            assert!(!suggest_disk_elevation(state, false));
+        }
+    }
+}
+
 /// Tiles under the health card's title: three a row where each gets this
 /// much, else one a row (two would leave the third alone).
 const TILE_MIN: f32 = 170.;
@@ -300,7 +319,7 @@ impl Desktop {
                 let note = if nvme && status.is_none() {
                     label("performance.disk.noNvmeLog")
                 } else {
-                    label(&format!("performance.disk.healthMissing.{state}"))
+                    self.disk_health_missing(state)
                 };
                 match disk.temperature.filter(|v| v.is_finite()) {
                     Some(t) => format!("{}  {t:.0} °C\n{note}", label("common.resource.temperature")),
@@ -466,6 +485,14 @@ impl Desktop {
     }
     /// Why a part of the details is missing, with the Windows error code of
     /// the query that failed, if one did and has any.
+    fn disk_health_missing(&self, state: &str) -> String {
+        #[cfg(target_os = "linux")]
+        if suggest_disk_elevation(state, self.held.info.elevated) {
+            return label("performance.disk.healthMissing.restartAsRoot");
+        }
+        label(&format!("performance.disk.healthMissing.{state}"))
+    }
+
     fn disk_note(&self, message: String, status: Option<&DiskQueryStatus>) -> AnyElement {
         let p = self.nav.palette;
         div()
