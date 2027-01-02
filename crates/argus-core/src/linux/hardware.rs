@@ -2397,7 +2397,7 @@ fn disk_counters(fields: &[&str]) -> Option<DiskPrev> {
 fn response_time(now: &DiskPrev, prev: &DiskPrev) -> Option<f32> {
     let count = now.ios_completed.checked_sub(prev.ios_completed)?;
     let elapsed = now.request_ms.checked_sub(prev.request_ms)?;
-    (count > 0).then(|| elapsed as f32 / count as f32)
+    (count > 0).then_some(elapsed as f32 / count as f32)
 }
 
 fn list_whole_disks() -> Vec<(String, DiskPrev)> {
