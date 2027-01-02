@@ -261,6 +261,15 @@ jobs:
           Choose amd64/x86_64 for Intel and AMD PCs, or arm64/aarch64 for 64-bit ARM Linux.
           ARM64 packages are built and tested on native CI runners. Physical ARM desktop and GPU testing is pending.
 
+          ### v0.10.1-linux.15 · 预发布版 / Pre-release
+
+          - **按需特权助手（D-Bus + Polkit）**：移除 `argus-core` 中分散的 `pkexec` 调用及以 root 运行整个界面的旧策略，改为独立的 `/usr/lib/argus/argus-helper`（`dev.argus.taskmanager.Helper1`）。空闲 60 秒自动退出，按操作细分 Polkit 授权（进程管理、系统服务控制、断开 TCP、读取磁盘健康信息为 `auth_admin_keep`，删除自定义服务为 `auth_admin`）。
+          - **保留 `sudo argus` 隐藏用法**：直接通过 `sudo argus` 启动时，自动降权拉起普通用户会话的 `--argus-desktop-bridge` 并恢复桌面环境变量，保持托盘、Plasma 面板/桌面小组件与通知同步。
+          - **设置页与协议整理**：拆分 `argus-service` 共享线协议到 `wire.rs`，精简非 Windows 适配层；设置页 Linux 权限卡片改为显示 D-Bus 特权助手状态（运行中 / 已就绪 / 未安装）或 `sudo` 会话连接状态。
+          - **测试范围**：单元测试与构建检查已通过；真实 KDE/Wayland 桌面下的 Polkit 弹窗与 `sudo argus` 同步仍待实机验证。
+
+          Replaces scattered `pkexec` calls and the broad GUI-as-root policy with an on-demand System D-Bus + Polkit helper (`/usr/lib/argus/argus-helper`, auto-exiting after 60s idle) with fine-grained Polkit actions. Direct `sudo argus` launches remain available as a hidden usage and automatically spawn the unprivileged user-session desktop bridge so the tray, widgets, and notifications stay synced. Also extracts shared `argus-service` wire types into `wire.rs` and updates Settings → Permissions to display helper status. Live Polkit prompts and Plasma widget sync still need desktop testing.
+
           ### v0.10.1-linux.14 · 预发布版 / Pre-release
 
           - 在 KDE Plasma 6 上，从普通用户启动 Argus，再通过“设置 → 权限”以管理员身份重启。主程序获得 root 权限，托盘、桌面和面板监控由原用户会话处理。
@@ -341,7 +350,7 @@ jobs:
             gh release upload "$TAG" release-assets/* --repo "$GITHUB_REPOSITORY" --clobber
           else
             flags=()
-            if [ "$TAG" = "v0.10.1-linux.12" ] || [ "$TAG" = "v0.10.1-linux.14" ]; then
+            if [ "$TAG" = "v0.10.1-linux.12" ] || [ "$TAG" = "v0.10.1-linux.14" ] || [ "$TAG" = "v0.10.1-linux.15" ]; then
               flags+=(--prerelease)
             elif [ "$TAG" = "v0.10.1-linux.13" ]; then
               flags+=(--latest)
