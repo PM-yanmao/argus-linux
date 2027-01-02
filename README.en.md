@@ -56,7 +56,7 @@ chmod +x ./Argus-Linux-*-"$(uname -m)".AppImage
 
 ## Features
 
-- **Native Desktop & Widgets**: Wayland / X11 rendering via GPUI with frameless windows and a `StatusNotifierItem` tray icon (live CPU/RAM tooltip and dynamic menu). Desktop and panel widgets currently support **KDE Plasma 6 only**; other desktops preserve saved preferences with widgets disabled. Contributions are welcome via the [widget interface](src-gpui/src/linux/widgets.rs) and [KDE backend](src-gpui/src/linux/widget/kde.rs).
+- **Native Desktop & Widgets**: Wayland / X11 rendering via GPUI with frameless windows and a `StatusNotifierItem` tray icon (live CPU/RAM tooltip and dynamic menu). Desktop and panel widgets currently support **KDE Plasma 6** and **Cinnamon**; other desktops preserve saved preferences with widgets disabled. Contributions are welcome via the [widget interface](src-gpui/src/linux/widgets.rs), [KDE backend](src-gpui/src/linux/widget/kde.rs), and [Cinnamon backend](src-gpui/src/linux/widget/cinnamon.rs).
 - **Process Management & Safeguards**: App/tree/list views, multi-field search and sorting, kill process tree, `nice` / `ioprio` / CPU affinity controls, and handle/file/module/thread inspection. Signals verify process birth time via `pidfd` and block terminating desktop compositors and session managers (`kwin_wayland`, `plasmashell`, `gnome-shell`, `Hyprland`, `sway`, `Xorg`, `systemd --user`, etc.).
 - **Hardware Monitoring**:
   - **CPU**: Per-core load and clocks, topology grouping, package/core temperatures (`coretemp` / `k10temp` / `zenpower*` / `cpu_thermal`), RAPL and hwmon power.

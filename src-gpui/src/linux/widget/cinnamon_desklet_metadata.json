@@ -1,0 +1,8 @@
+{
+  "uuid": "argus-desktop@dev.argus",
+  "name": "Argus Desktop Monitor",
+  "description": "Live desktop readings from Argus",
+  "icon": "utilities-system-monitor",
+  "prevent-decorations": true,
+  "max-instances": 1
+}

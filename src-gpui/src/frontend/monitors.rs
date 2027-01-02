@@ -504,6 +504,8 @@ pub(in crate::frontend) struct DeskMonitor {
     layer_pos: Option<(f32, f32)>,
     #[cfg(target_os = "linux")]
     dragging: Option<Point<Pixels>>,
+    #[cfg(target_os = "linux")]
+    last_x11_pos: Option<[i32; 2]>,
 }
 
 // GPUI's client-side shadow occupies space inside the Linux surface.
@@ -575,6 +577,8 @@ impl DeskMonitor {
             layer_pos,
             #[cfg(target_os = "linux")]
             dragging: None,
+            #[cfg(target_os = "linux")]
+            last_x11_pos: None,
         };
         this.dress(window, cx);
         this
@@ -676,7 +680,30 @@ impl DeskMonitor {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    fn sync_x11_position(&mut self) {
+        if self.layer_pos.is_some()
+            || self.settings.locked
+            || self.placed.is_none()
+            || self.hwnd.0 <= 0
+        {
+            return;
+        }
+        let (x, y) = crate::shell::desk::position(self.hwnd);
+        let pos = [x, y];
+        if self.last_x11_pos == Some(pos) || self.settings.position == Some(pos) {
+            return;
+        }
+        self.last_x11_pos = Some(pos);
+        self.settings.position = Some(pos);
+        self.host.emit(crate::native_runtime::HostEvent::DesktopMonitor(
+            crate::native_runtime::DesktopMonitorEvent::Moved(pos),
+        ));
+    }
+
     fn set_content(&mut self, content: Content, cx: &mut Context<Self>) {
+        #[cfg(target_os = "linux")]
+        self.sync_x11_position();
         let changed = !content.alike(&self.content, &self.settings);
         self.content = content;
         if changed {
@@ -769,6 +796,10 @@ impl DeskMonitor {
                 (MARGIN * scale).round() as i32,
             ),
         };
+        #[cfg(target_os = "linux")]
+        if self.layer_pos.is_none() {
+            self.last_x11_pos = Some([x, y]);
+        }
         crate::shell::desk::show(self.hwnd, &self.settings, x, y, wide, tall);
         #[cfg(target_os="linux")]
         window.resize(desk_surface_size(window, width, height));

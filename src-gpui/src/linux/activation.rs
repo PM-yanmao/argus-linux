@@ -18,6 +18,35 @@ pub(crate) fn hide_widget_from_taskbar(hwnd: isize) -> std::io::Result<()> {
     )
 }
 
+pub(crate) fn set_window_opacity(hwnd: isize, opacity: u8) -> std::io::Result<()> {
+    use std::io::Error;
+    use x11rb::{
+        protocol::xproto::{AtomEnum, ConnectionExt, PropMode},
+        wrapper::ConnectionExt as _,
+    };
+    if hwnd <= 0 {
+        return Err(Error::from(std::io::ErrorKind::Unsupported));
+    }
+    let window = u32::try_from(hwnd).map_err(|_| Error::from(std::io::ErrorKind::Unsupported))?;
+    let (conn, _) = x11rb::connect(None).map_err(Error::other)?;
+    let atom = conn
+        .intern_atom(false, b"_NET_WM_WINDOW_OPACITY")
+        .map_err(Error::other)?
+        .reply()
+        .map_err(Error::other)?
+        .atom;
+    let cookie = if opacity >= 100 {
+        conn.delete_property(window, atom)
+    } else {
+        let cardinal = ((u64::from(opacity) * u64::from(u32::MAX)) / 100) as u32;
+        conn.change_property32(PropMode::REPLACE, window, atom, AtomEnum::CARDINAL, &[cardinal])
+    };
+    cookie
+        .map_err(Error::other)?
+        .check()
+        .map_err(Error::other)
+}
+
 fn set_x11_state(
     hwnd: isize,
     on: bool,

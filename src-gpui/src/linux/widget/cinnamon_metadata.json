@@ -1,0 +1,7 @@
+{
+  "uuid": "argus-monitor@dev.argus",
+  "name": "Argus Monitor",
+  "description": "Live taskbar readings from Argus",
+  "icon": "utilities-system-monitor",
+  "max-instances": 1
+}

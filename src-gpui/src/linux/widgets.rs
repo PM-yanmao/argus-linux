@@ -16,6 +16,8 @@ static PANEL: AtomicBool = AtomicBool::new(false);
 static PAYLOAD: Mutex<String> = Mutex::new(String::new());
 const NAME: &str = "dev.argus.Monitor";
 
+#[path = "widget/cinnamon.rs"]
+mod cinnamon;
 #[path = "widget/kde.rs"]
 mod kde;
 #[path = "widget/layout.rs"]
@@ -40,6 +42,7 @@ trait PanelBackend: Send + 'static {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Backend {
     Plasma,
+    Cinnamon,
 }
 
 fn detect(desktop: &str, version: Option<&str>) -> Option<Backend> {
@@ -49,6 +52,12 @@ fn detect(desktop: &str, version: Option<&str>) -> Option<Backend> {
         && version.is_none_or(|v| v == "6")
     {
         return Some(Backend::Plasma);
+    }
+    if desktop.split(':').any(|name| {
+        let name = name.trim();
+        name.eq_ignore_ascii_case("X-Cinnamon") || name.eq_ignore_ascii_case("Cinnamon")
+    }) {
+        return Some(Backend::Cinnamon);
     }
     None
 }
@@ -74,7 +83,7 @@ pub(crate) fn supported() -> bool {
 pub(crate) fn use_layer_shell() -> bool {
     match backend() {
         Some(Backend::Plasma) => std::env::var_os("WAYLAND_DISPLAY").is_some(),
-        None => false,
+        Some(Backend::Cinnamon) | None => false,
     }
 }
 
@@ -431,10 +440,17 @@ pub(super) fn remote() -> Option<smol::channel::Sender<Display>> {
 }
 
 fn start_panel(feed: Feed) {
+    let Some(kind) = backend() else {
+        return;
+    };
     let _ = std::thread::Builder::new()
         .name("argus-widgets".into())
         .spawn(move || {
-            if smol::block_on(run(feed, kde::Plasma)).is_err() {
+            let res = match kind {
+                Backend::Plasma => smol::block_on(run(feed, kde::Plasma)),
+                Backend::Cinnamon => smol::block_on(run(feed, cinnamon::Cinnamon::new())),
+            };
+            if res.is_err() {
                 argus_core::diagnostics::warn("native widgets", "session bus unavailable");
             }
             PANEL.store(false, Ordering::Release);
@@ -539,6 +555,11 @@ mod tests {
         for de in ["KDE", "plasma:kDe", "KDE:Plasma"] {
             assert_eq!(detect(de, Some("6")), Some(Backend::Plasma));
             assert_eq!(detect(de, None), Some(Backend::Plasma));
+        }
+        for de in ["X-Cinnamon", "Cinnamon", "x-cinnamon", "cinnamon", "mint:X-Cinnamon"] {
+            assert_eq!(detect(de, None), Some(Backend::Cinnamon));
+            assert_eq!(detect(de, Some("5")), Some(Backend::Cinnamon));
+            assert_eq!(detect(de, Some("6")), Some(Backend::Cinnamon));
         }
         for de in ["", "GNOME", "ubuntu:GNOME", "XFCE", "notKDE", "sway"] {
             assert_eq!(detect(de, Some("6")), None);
