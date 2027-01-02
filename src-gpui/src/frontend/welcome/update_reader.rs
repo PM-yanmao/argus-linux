@@ -171,6 +171,15 @@ impl Desktop {
         let offer = status.is_some();
         let all = match status {
             Some(status) => offered_releases(status),
+            #[cfg(target_os = "linux")]
+            None => self
+                .held
+                .updates
+                .get()
+                .map(offered_releases)
+                .filter(|list| !list.is_empty())
+                .unwrap_or_else(changelog),
+            #[cfg(not(target_os = "linux"))]
             None => changelog(),
         };
         let earlier = offer
@@ -638,6 +647,8 @@ impl Desktop {
         // The installed build: what the changelog inside it describes.
         let current = if offer {
             self.held.info.version.clone()
+        } else if cfg!(target_os = "linux") {
+            env!("ARGUS_VERSION").to_owned()
         } else {
             env!("CARGO_PKG_VERSION").to_owned()
         };

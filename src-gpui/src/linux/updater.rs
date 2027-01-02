@@ -76,15 +76,47 @@ fn linux_version(tag: &str) -> Option<semver::Version> {
     (revision > 0 && v.build.is_empty()).then_some(v)
 }
 
-fn release_version(bytes: &[u8]) -> Result<semver::Version, String> {
+fn release_entries(bytes: &[u8]) -> Result<(semver::Version, Vec<ReleaseEntry>), String> {
     let releases: Vec<serde_json::Value> =
         serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
-    releases
+    let mut parsed: Vec<(semver::Version, ReleaseEntry)> = releases
         .iter()
         .filter(|r| r["draft"] == false && r["assets"].as_array().is_some_and(|a| !a.is_empty()))
-        .filter_map(|r| linux_version(r["tag_name"].as_str()?))
-        .max()
-        .ok_or_else(|| "No published Linux packages found".into())
+        .filter_map(|r| {
+            let v = linux_version(r["tag_name"].as_str()?)?;
+            let date = r["published_at"]
+                .as_str()
+                .and_then(|s| s.get(..10))
+                .unwrap_or_default()
+                .to_owned();
+            let notes = r["body"].as_str().unwrap_or_default().trim().to_owned();
+            Some((
+                v.clone(),
+                ReleaseEntry {
+                    version: v.to_string(),
+                    date,
+                    notes,
+                    translations: Default::default(),
+                },
+            ))
+        })
+        .collect();
+    parsed.sort_by(|a, b| b.0.cmp_precedence(&a.0));
+    let Some((newest, _)) = parsed.first() else {
+        return Err("No published Linux packages found".into());
+    };
+    let newest = newest.clone();
+    let entries = parsed
+        .into_iter()
+        .filter(|(_, entry)| !entry.notes.is_empty())
+        .map(|(_, entry)| entry)
+        .collect();
+    Ok((newest, entries))
+}
+
+#[cfg(test)]
+fn release_version(bytes: &[u8]) -> Result<semver::Version, String> {
+    release_entries(bytes).map(|(v, _)| v)
 }
 
 // The public release page remains available when the anonymous API quota is
@@ -120,20 +152,21 @@ async fn fetch(client: &reqwest::Client, url: &str) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-async fn latest() -> Result<semver::Version, String> {
+async fn latest() -> Result<(semver::Version, Vec<ReleaseEntry>), String> {
     let client = reqwest::Client::builder()
         .user_agent(concat!("Argus/", env!("CARGO_PKG_VERSION")))
         .timeout(std::time::Duration::from_secs(15))
         .build()
         .map_err(|e| e.to_string())?;
     let api = "https://api.github.com/repos/PM-yanmao/argus-linux/releases?per_page=10";
-    if let Ok(version) = fetch(&client, api)
+    if let Ok(result) = fetch(&client, api)
         .await
-        .and_then(|data| release_version(&data))
+        .and_then(|data| release_entries(&data))
     {
-        return Ok(version);
+        return Ok(result);
     }
-    page_version(&fetch(&client, &format!("{REPO}/releases")).await?)
+    let version = page_version(&fetch(&client, &format!("{REPO}/releases")).await?)?;
+    Ok((version, Vec::new()))
 }
 
 fn newer_than_build(version: &semver::Version, build: &str) -> bool {
@@ -171,13 +204,14 @@ pub async fn check(host: &Host) {
                 ..Default::default()
             };
             match result {
-                Ok(v) => {
+                Ok((v, entries)) => {
                     report.state = if newer_than_build(&v, env!("ARGUS_VERSION")) {
                         UpdatePhase::Available
                     } else {
                         UpdatePhase::UpToDate
                     };
                     report.version = Some(v.to_string());
+                    report.releases = (!entries.is_empty()).then_some(entries);
                 }
                 Err(e) => {
                     report.state = UpdatePhase::Error;
@@ -236,6 +270,25 @@ fn release_tags() {
     assert!(!newer_than_build(&v, "0.10.1-linux.12+dev"));
     assert!(!newer_than_build(&v, "0.10.1-linux.13"));
     assert!(linux_version("v0.10.1-linux.12/other").is_none());
+}
+
+#[test]
+fn parses_release_entries_with_notes() {
+    let (v, entries) = release_entries(
+        br#"[
+        {"tag_name":"v0.10.1-linux.15","draft":false,"published_at":"2027-01-01T10:00:00Z","body":"notes 15","assets":[{}]},
+        {"tag_name":"v0.10.1-linux.16","draft":false,"published_at":"2027-01-02T12:00:00Z","body":"  notes 16  ","assets":[{}]},
+        {"tag_name":"v0.10.1-linux.17","draft":false,"published_at":"2027-01-03T12:00:00Z","body":"","assets":[{}]},
+        {"tag_name":"v0.10.1-linux.18","draft":true,"published_at":"2027-01-04T12:00:00Z","body":"draft","assets":[{}]}
+    ]"#,
+    )
+    .unwrap();
+    assert_eq!(v.to_string(), "0.10.1-linux.17");
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0].version, "0.10.1-linux.16");
+    assert_eq!(entries[0].date, "2027-01-02");
+    assert_eq!(entries[0].notes, "notes 16");
+    assert_eq!(entries[1].version, "0.10.1-linux.15");
 }
 
 #[test]

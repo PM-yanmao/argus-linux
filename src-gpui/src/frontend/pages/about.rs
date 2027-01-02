@@ -311,12 +311,6 @@ impl Desktop {
                         Tone::Plain,
                     )
                     .on_click(cx.listener(|this, _, window, cx| {
-                        #[cfg(target_os = "linux")]
-                        this.request(
-                            crate::app_command::AppCommand::OpenProjectPage { page: "changelog".into() },
-                            None, crate::app_command::RequestMeta::default(), window, cx,
-                        );
-                        #[cfg(not(target_os = "linux"))]
                         this.open_dialog("whatsnew", json!({}), window, cx)
                     })),
                 )
