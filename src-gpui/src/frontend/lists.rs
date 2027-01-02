@@ -187,6 +187,7 @@ fn service_order(s: &ServiceInfo, column: tables::ServiceSort) -> Order {
             Order::Key(collation::key(shown))
         }
         By::Pid => Order::Number(u64::from(s.pid)),
+        By::Account => Order::Key(collation::key(s.account.as_deref().unwrap_or(""))),
     }
 }
 
