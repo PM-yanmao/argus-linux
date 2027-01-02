@@ -23,8 +23,13 @@ name = "argus-taskmgr-recover"
 test = false
 
 [[bin]]
-name = "argus-helper"
-path = "src/bin/argus-helper.rs"
+name = "argus-telemetry"
+path = "src/bin/argus-telemetry.rs"
+test = false
+
+[[bin]]
+name = "argus-action"
+path = "src/bin/argus-action.rs"
 test = false
 
 [dependencies]

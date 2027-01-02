@@ -89,7 +89,7 @@ jobs:
             export ARGUS_BUILD_METADATA=""
           fi
           cargo build --locked --release -p argus --bin argus
-          cargo build --locked --release -p argus-service --bin argus-helper
+          cargo build --locked --release -p argus-service --bin argus-telemetry --bin argus-action
           build_info="$(./target/release/argus --argus-build-info)"
           echo "$build_info"
           BUILD_INFO="$build_info" CARGO_VER="$cargo_ver" EXPECTED_BUILD="$expected_build" RELEASE_TAG="$RELEASE_TAG" python3 - <<'PY'
@@ -105,10 +105,13 @@ jobs:
           else:
               assert info["build"].startswith(expected), f"unexpected build: {info}"
           PY
-          # Verify the privileged helper refuses to run without root.
+          # Verify both privileged binaries refuse to run without root.
           result=0
-          ./target/release/argus-helper || result=$?
+          ./target/release/argus-telemetry || result=$?
           test "$result" = 1
+          result=0
+          ./target/release/argus-action || result=$?
+          test "$result" = 126
 
       - name: Package DEB
         run: bash packaging/linux/build-deb.sh
@@ -198,7 +201,7 @@ jobs:
             export ARGUS_BUILD_METADATA=""
           fi
           cargo build --locked --release -p argus --bin argus
-          cargo build --locked --release -p argus-service --bin argus-helper
+          cargo build --locked --release -p argus-service --bin argus-telemetry --bin argus-action
           build_info="$(./target/release/argus --argus-build-info)"
           echo "$build_info"
           BUILD_INFO="$build_info" CARGO_VER="$cargo_ver" EXPECTED_BUILD="$expected_build" RELEASE_TAG="$RELEASE_TAG" python3 - <<'PY'
@@ -214,10 +217,13 @@ jobs:
           else:
               assert info["build"].startswith(expected), f"unexpected build: {info}"
           PY
-          # Verify the privileged helper refuses to run without root.
+          # Verify both privileged binaries refuse to run without root.
           result=0
-          ./target/release/argus-helper || result=$?
+          ./target/release/argus-telemetry || result=$?
           test "$result" = 1
+          result=0
+          ./target/release/argus-action || result=$?
+          test "$result" = 126
 
       - name: Package RPM
         run: bash packaging/linux/build-rpm.sh

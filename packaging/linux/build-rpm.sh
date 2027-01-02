@@ -6,15 +6,20 @@ TOPDIR="$ROOT/target/rpmbuild"
 SOURCES="$TOPDIR/SOURCES"
 SPEC="$ROOT/packaging/linux/argus.spec"
 BIN="$ROOT/target/release/argus"
-HELPER_BIN="$ROOT/target/release/argus-helper"
+TELEMETRY_BIN="$ROOT/target/release/argus-telemetry"
+ACTION_BIN="$ROOT/target/release/argus-action"
 DIST="$ROOT/dist"
 
 if [[ ! -x "$BIN" ]]; then
     echo "Release binary missing: $BIN" >&2
     exit 1
 fi
-if [[ ! -x "$HELPER_BIN" ]]; then
-    echo "Release helper binary missing: $HELPER_BIN" >&2
+if [[ ! -x "$TELEMETRY_BIN" ]]; then
+    echo "Release telemetry binary missing: $TELEMETRY_BIN" >&2
+    exit 1
+fi
+if [[ ! -x "$ACTION_BIN" ]]; then
+    echo "Release action binary missing: $ACTION_BIN" >&2
     exit 1
 fi
 
@@ -42,10 +47,11 @@ rm -rf "$TOPDIR"
 mkdir -p "$TOPDIR"/{BUILD,BUILDROOT,RPMS,SOURCES,SPECS,SRPMS,tmp} "$DIST"
 
 cp "$BIN" "$SOURCES/argus"
-cp "$HELPER_BIN" "$SOURCES/argus-helper"
+cp "$TELEMETRY_BIN" "$SOURCES/argus-telemetry"
+cp "$ACTION_BIN" "$SOURCES/argus-action"
 cp "$ROOT/LICENSE" "$SOURCES/LICENSE"
-cp "$ROOT/packaging/linux/dev.argus.taskmanager.Helper1.conf" "$SOURCES/dev.argus.taskmanager.Helper1.conf"
-cp "$ROOT/packaging/linux/dev.argus.taskmanager.Helper1.service" "$SOURCES/dev.argus.taskmanager.Helper1.service"
+cp "$ROOT/packaging/linux/argus-telemetry.service" "$SOURCES/argus-telemetry.service"
+cp "$ROOT/packaging/linux/dev.argus.taskmanager.Telemetry1.conf" "$SOURCES/dev.argus.taskmanager.Telemetry1.conf"
 cp "$ROOT/packaging/linux/dev.argus.taskmanager.policy" "$SOURCES/dev.argus.taskmanager.policy"
 
 cat > "$SOURCES/dev.argus.taskmanager.desktop" <<'EOF'

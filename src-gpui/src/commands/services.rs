@@ -114,5 +114,15 @@ pub fn close_connection(
 }
 
 pub fn find_lockers(paths: Vec<String>) -> Result<LockReport, HostActionError> {
-    app_commands::find_lockers(&ServicePrivilegeRouter, paths).map_err(Into::into)
+    let report = app_commands::find_lockers(&ServicePrivilegeRouter, paths.clone())
+        .map_err(Into::<HostActionError>::into)?;
+    #[cfg(target_os = "linux")]
+    if !argus_core::privilege::is_elevated()
+        && report.lockers.is_empty()
+        && let Some(first) = paths.first()
+        && let Ok(elevated) = argus_service::linux_action::find_file_lockers(first)
+    {
+        return Ok(elevated);
+    }
+    Ok(report)
 }

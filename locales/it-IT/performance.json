@@ -423,7 +423,7 @@
     "noWarnings": "Nessuno",
     "healthMissing": {
       "accessDenied": "Accesso alle informazioni sull'integrità del disco negato.",
-      "restartAsRoot": "Permessi insufficienti per leggere lo stato del disco. In Impostazioni → Autorizzazioni, scegli “Restart as root” e riprova.",
+      "restartAsRoot": "You need elevated access to read disk health data. Enable “Restricted hardware telemetry (read-only)” in Settings → Permissions, then try again.",
       "unsupported": "Il dispositivo o il driver non fornisce informazioni leggibili sull'integrità del disco.",
       "unavailable": "Le informazioni sull'integrità del disco non sono temporaneamente disponibili.",
       "invalidData": "Il dispositivo ha restituito dati sull'integrità del disco non validi.",

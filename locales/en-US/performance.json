@@ -419,7 +419,7 @@
     "noWarnings": "None",
     "healthMissing": {
       "accessDenied": "Access to disk health information was denied.",
-      "restartAsRoot": "You need administrator privileges to read disk health data. Go to Settings → Permissions, select “Restart as root”, then try again.",
+      "restartAsRoot": "You need elevated access to read disk health data. Enable “Restricted hardware telemetry (read-only)” in Settings → Permissions, then try again.",
       "unsupported": "The device or driver does not provide readable disk health information.",
       "unavailable": "Disk health information is temporarily unavailable.",
       "invalidData": "The device returned invalid disk health data.",

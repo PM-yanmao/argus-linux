@@ -6,7 +6,9 @@ mod imp;
 mod wire;
 
 #[cfg(target_os = "linux")]
-pub mod linux_helper;
+pub mod linux_action;
+#[cfg(target_os = "linux")]
+pub mod linux_telemetry;
 
 #[cfg(not(windows))]
 mod stub;

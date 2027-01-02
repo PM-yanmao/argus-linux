@@ -176,7 +176,7 @@ pub fn disk_details(index: u32) -> argus_core::hardware::disk_details::DiskDetai
         if !argus_core::privilege::is_elevated()
             && local.smart_health.is_none()
             && local.nvme_health.is_none()
-            && let Some(privileged) = argus_service::linux_helper::disk_details(index)
+            && let Some(privileged) = argus_service::linux_telemetry::disk_details(index)
         {
             return privileged;
         }

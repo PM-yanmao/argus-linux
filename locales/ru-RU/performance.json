@@ -427,7 +427,7 @@
     "noWarnings": "Нет",
     "healthMissing": {
       "accessDenied": "Отказано в доступе к информации о состоянии диска.",
-      "restartAsRoot": "Недостаточно прав для чтения состояния диска. Выберите «Restart as root» в разделе «Настройки → Разрешения» и повторите попытку.",
+      "restartAsRoot": "You need elevated access to read disk health data. Enable “Restricted hardware telemetry (read-only)” in Settings → Permissions, then try again.",
       "unsupported": "Устройство или драйвер не предоставляют читаемую информацию о состоянии диска.",
       "unavailable": "Информация о состоянии диска временно недоступна.",
       "invalidData": "Устройство вернуло неверные данные о состоянии диска.",

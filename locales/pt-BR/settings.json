@@ -252,21 +252,21 @@
       "action": "Reparar serviço"
     },
     "linux": {
-      "title": "Privileged helper (D-Bus / Polkit)",
-      "desc": "Keep the interface unprivileged and authorize only on demand through Polkit when managing other users' processes, system services, TCP connections, or restricted disk health telemetry.",
+      "title": "Restricted hardware telemetry (read-only)",
+      "desc": "Read-only service for disk SMART/NVMe, DMI, and RAPL metrics. Write actions (processes, services, connections) always run one-shot via pkexec.",
       "requesting": "Requesting authorization…",
       "elevated": "Running as root (UID 0)",
       "standard": "Running as standard user",
-      "noteStandard": "Using standard user permissions. Installing a system package enables the on-demand privileged helper.",
+      "telemetryOn": "Enabled",
+      "telemetryOff": "Disabled",
+      "telemetryMissing": "Not installed",
+      "noteStandard": "Write actions authorize per operation via pkexec.",
+      "noteTelemetryOn": "argus-telemetry.service is providing read-only hardware telemetry.",
+      "noteTelemetryOff": "Disabled by default. Enable to start argus-telemetry.service (read-only telemetry only).",
+      "noteTelemetryMissing": "System service not found (e.g. AppImage or dev build).",
+      "cacheLabel": "Remember write authorization for this session (auth_admin_keep)",
       "noteConnected": "Connected to the user session. The tray and widgets run without root privileges.",
-      "noteDisconnected": "No user session connected. Tray and widget sync are unavailable.",
-      "restartAsRoot": "Restart as root",
-      "helperRunning": "Helper active",
-      "helperReady": "Helper ready (on demand)",
-      "helperMissing": "Helper not installed",
-      "noteHelperActive": "The helper is handling authorized requests and exits automatically after 60 seconds idle.",
-      "noteHelperReady": "System helper detected; actions requiring administrator rights will prompt via Polkit.",
-      "noteHelperMissing": "argus-helper was not found (e.g. AppImage or dev build). Only current-user actions are available."
+      "noteDisconnected": "No user session connected. Tray and widget sync are unavailable."
     }
   },
   "taskManager": {

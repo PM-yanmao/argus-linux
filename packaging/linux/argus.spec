@@ -24,13 +24,14 @@ cp -f %{_sourcedir}/LICENSE .
 %install
 rm -rf %{buildroot}
 install -Dm755 %{_sourcedir}/argus %{buildroot}%{_bindir}/argus-taskmanager
-install -Dm755 %{_sourcedir}/argus-helper %{buildroot}/usr/lib/argus/argus-helper
+install -Dm755 %{_sourcedir}/argus-telemetry %{buildroot}/usr/lib/argus/argus-telemetry
+install -Dm755 %{_sourcedir}/argus-action %{buildroot}/usr/lib/argus/argus-action
+install -Dm644 %{_sourcedir}/argus-telemetry.service \
+    %{buildroot}/usr/lib/systemd/system/argus-telemetry.service
 install -Dm644 %{_sourcedir}/dev.argus.taskmanager.desktop \
     %{buildroot}%{_datadir}/applications/dev.argus.taskmanager.desktop
-install -Dm644 %{_sourcedir}/dev.argus.taskmanager.Helper1.conf \
-    %{buildroot}%{_datadir}/dbus-1/system.d/dev.argus.taskmanager.Helper1.conf
-install -Dm644 %{_sourcedir}/dev.argus.taskmanager.Helper1.service \
-    %{buildroot}%{_datadir}/dbus-1/system-services/dev.argus.taskmanager.Helper1.service
+install -Dm644 %{_sourcedir}/dev.argus.taskmanager.Telemetry1.conf \
+    %{buildroot}%{_datadir}/dbus-1/system.d/dev.argus.taskmanager.Telemetry1.conf
 install -Dm644 %{_sourcedir}/dev.argus.taskmanager.policy \
     %{buildroot}%{_datadir}/polkit-1/actions/dev.argus.taskmanager.policy
 for sz in 16 32 48 64 256; do
@@ -51,10 +52,11 @@ fi
 %files
 %license LICENSE
 %{_bindir}/argus-taskmanager
-/usr/lib/argus/argus-helper
+/usr/lib/argus/argus-telemetry
+/usr/lib/argus/argus-action
+/usr/lib/systemd/system/argus-telemetry.service
 %{_datadir}/applications/dev.argus.taskmanager.desktop
-%{_datadir}/dbus-1/system.d/dev.argus.taskmanager.Helper1.conf
-%{_datadir}/dbus-1/system-services/dev.argus.taskmanager.Helper1.service
+%{_datadir}/dbus-1/system.d/dev.argus.taskmanager.Telemetry1.conf
 %{_datadir}/polkit-1/actions/dev.argus.taskmanager.policy
 %{_datadir}/icons/hicolor/16x16/apps/dev.argus.taskmanager.png
 %{_datadir}/icons/hicolor/32x32/apps/dev.argus.taskmanager.png

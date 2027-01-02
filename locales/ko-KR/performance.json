@@ -407,7 +407,7 @@
     "noWarnings": "없음",
     "healthMissing": {
       "accessDenied": "디스크 상태 정보를 읽을 권한이 없습니다.",
-      "restartAsRoot": "디스크 상태를 읽을 권한이 없습니다. 설정 → 권한에서 “Restart as root”를 선택한 후 다시 시도하세요.",
+      "restartAsRoot": "You need elevated access to read disk health data. Enable “Restricted hardware telemetry (read-only)” in Settings → Permissions, then try again.",
       "unsupported": "장치 또는 드라이버에서 읽을 수 있는 디스크 상태 정보를 제공하지 않습니다.",
       "unavailable": "현재 디스크 상태 정보를 읽을 수 없습니다.",
       "invalidData": "장치가 반환한 디스크 상태 데이터가 올바르지 않습니다.",

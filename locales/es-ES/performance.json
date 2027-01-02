@@ -423,7 +423,7 @@
     "noWarnings": "Ninguno",
     "healthMissing": {
       "accessDenied": "Se denegó el acceso a la información del estado del disco.",
-      "restartAsRoot": "Faltan permisos para leer el estado del disco. En Configuración → Permisos, selecciona «Restart as root» y vuelve a intentarlo.",
+      "restartAsRoot": "You need elevated access to read disk health data. Enable “Restricted hardware telemetry (read-only)” in Settings → Permissions, then try again.",
       "unsupported": "El dispositivo o controlador no proporciona información legible sobre el estado del disco.",
       "unavailable": "La información sobre el estado del disco no está disponible temporalmente.",
       "invalidData": "El dispositivo devolvió datos de estado del disco no válidos.",

@@ -83,6 +83,7 @@ impl Desktop {
             .flex()
             .flex_1()
             .min_w_0()
+            .overflow_hidden()
             .items_center()
             .h(px(17.) + theme::text_growth(12., 1.4));
         let Some(snapshot) = self.snapshot.as_deref() else {

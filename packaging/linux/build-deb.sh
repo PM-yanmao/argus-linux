@@ -3,7 +3,8 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 BIN="$ROOT/target/release/argus"
-HELPER_BIN="$ROOT/target/release/argus-helper"
+TELEMETRY_BIN="$ROOT/target/release/argus-telemetry"
+ACTION_BIN="$ROOT/target/release/argus-action"
 DIST="$ROOT/dist"
 STAGE="$ROOT/target/debbuild/argus-taskmanager"
 
@@ -11,8 +12,12 @@ if [[ ! -x "$BIN" ]]; then
     echo "Release binary missing: $BIN" >&2
     exit 1
 fi
-if [[ ! -x "$HELPER_BIN" ]]; then
-    echo "Release helper binary missing: $HELPER_BIN" >&2
+if [[ ! -x "$TELEMETRY_BIN" ]]; then
+    echo "Release telemetry binary missing: $TELEMETRY_BIN" >&2
+    exit 1
+fi
+if [[ ! -x "$ACTION_BIN" ]]; then
+    echo "Release action binary missing: $ACTION_BIN" >&2
     exit 1
 fi
 
@@ -46,19 +51,20 @@ mkdir -p \
     "$STAGE/DEBIAN" \
     "$STAGE/usr/bin" \
     "$STAGE/usr/lib/argus" \
+    "$STAGE/usr/lib/systemd/system" \
     "$STAGE/usr/share/applications" \
     "$STAGE/usr/share/dbus-1/system.d" \
-    "$STAGE/usr/share/dbus-1/system-services" \
     "$STAGE/usr/share/polkit-1/actions" \
     "$STAGE/usr/share/doc/argus-taskmanager" \
     "$DIST"
 
 install -m755 "$BIN" "$STAGE/usr/bin/argus-taskmanager"
-install -m755 "$HELPER_BIN" "$STAGE/usr/lib/argus/argus-helper"
-install -m644 "$ROOT/packaging/linux/dev.argus.taskmanager.Helper1.conf" \
-    "$STAGE/usr/share/dbus-1/system.d/dev.argus.taskmanager.Helper1.conf"
-install -m644 "$ROOT/packaging/linux/dev.argus.taskmanager.Helper1.service" \
-    "$STAGE/usr/share/dbus-1/system-services/dev.argus.taskmanager.Helper1.service"
+install -m755 "$TELEMETRY_BIN" "$STAGE/usr/lib/argus/argus-telemetry"
+install -m755 "$ACTION_BIN" "$STAGE/usr/lib/argus/argus-action"
+install -m644 "$ROOT/packaging/linux/argus-telemetry.service" \
+    "$STAGE/usr/lib/systemd/system/argus-telemetry.service"
+install -m644 "$ROOT/packaging/linux/dev.argus.taskmanager.Telemetry1.conf" \
+    "$STAGE/usr/share/dbus-1/system.d/dev.argus.taskmanager.Telemetry1.conf"
 install -m644 "$ROOT/packaging/linux/dev.argus.taskmanager.policy" \
     "$STAGE/usr/share/polkit-1/actions/dev.argus.taskmanager.policy"
 install -m644 "$ROOT/LICENSE" "$STAGE/usr/share/doc/argus-taskmanager/copyright"

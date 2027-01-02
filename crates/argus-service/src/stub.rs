@@ -30,7 +30,7 @@ pub fn run_mode() -> Option<i32> {
 pub fn status() -> Result<ServiceStatus, ServiceIssue> {
     #[cfg(target_os = "linux")]
     {
-        Ok(crate::linux_helper::status())
+        Ok(crate::linux_telemetry::status())
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -41,16 +41,32 @@ pub fn status() -> Result<ServiceStatus, ServiceIssue> {
     }
 }
 
-pub fn manage(_action: ManageServiceAction) -> Result<ServiceStatus, ServiceIssue> {
-    Err(ServiceIssue::Text {
-        message: "privileged service is managed by the system package on Linux".into(),
-    })
+pub fn manage(action: ManageServiceAction) -> Result<ServiceStatus, ServiceIssue> {
+    #[cfg(target_os = "linux")]
+    {
+        return match action {
+            ManageServiceAction::Install | ManageServiceAction::Start => {
+                crate::linux_telemetry::set_enabled(true)
+            }
+            ManageServiceAction::Uninstall => crate::linux_telemetry::set_enabled(false),
+            ManageServiceAction::Update | ManageServiceAction::Repair => {
+                Ok(crate::linux_telemetry::status())
+            }
+        };
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = action;
+        Err(ServiceIssue::Text {
+            message: "privileged service is not supported on this platform".into(),
+        })
+    }
 }
 
 pub fn route(operation: Operation) -> Result<Routed, ServiceIssue> {
     #[cfg(target_os = "linux")]
     {
-        crate::linux_helper::route(operation)
+        crate::linux_action::route(operation)
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -73,7 +89,7 @@ pub fn find_handle_lockers(_paths: Vec<String>) -> argus_core::handles::HandleRe
 pub fn disk_details(index: u32) -> argus_core::hardware::disk_details::DiskDetails {
     #[cfg(target_os = "linux")]
     {
-        if let Some(details) = crate::linux_helper::disk_details(index) {
+        if let Some(details) = crate::linux_telemetry::disk_details(index) {
             return details;
         }
     }
@@ -521,7 +537,14 @@ pub mod inspector {
     pub fn query(request: argus_core::inspector::Request) -> argus_core::inspector::Report {
         #[cfg(target_os = "linux")]
         {
-            argus_core::linux::inspector::query(request)
+            let report = argus_core::linux::inspector::query(request);
+            if report.error == Some(argus_core::actions::ActionError::AccessDenied)
+                && !argus_core::privilege::is_elevated()
+                && let Ok(privileged) = crate::linux_action::inspect_process(request)
+            {
+                return privileged;
+            }
+            report
         }
         #[cfg(not(target_os = "linux"))]
         {

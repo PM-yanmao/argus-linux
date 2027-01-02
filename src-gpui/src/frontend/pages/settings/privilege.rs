@@ -1055,16 +1055,20 @@ impl Desktop {
         (view, error, controls)
     }
 
-    /// On-demand D-Bus/Polkit helper status (or root session bridge status when launched via sudo).
+    /// Read-only hardware telemetry service switch & optional Polkit cache rule
+    /// (or root session bridge status when launched directly via sudo).
     #[cfg(target_os = "linux")]
     pub(super) fn linux_privilege_card(
         &self,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> SectionCard {
-        use argus_service::ServiceState;
+        use argus_service::{ManageServiceAction, ServiceState};
         let elevated = self.held.info.elevated;
-        let helper_state = self.held.privilege.get().map(|s| s.state);
+        let state = self.held.privilege.get().map(|s| s.state);
+        let running = state == Some(ServiceState::Running);
+        let installed = !matches!(state, None | Some(ServiceState::NotInstalled));
+        let busy = self.overlay.busy.contains("privilegedService");
         let title = label("settings.privilege.linux.title");
         let desc = label("settings.privilege.linux.desc");
         let (state_key, tone, note_key) = if elevated {
@@ -1078,21 +1082,21 @@ impl Desktop {
                 },
             )
         } else {
-            match helper_state {
+            match state {
                 Some(ServiceState::Running) => (
-                    "settings.privilege.linux.helperRunning",
+                    "settings.privilege.linux.telemetryOn",
                     "ok",
-                    "settings.privilege.linux.noteHelperActive",
+                    "settings.privilege.linux.noteTelemetryOn",
                 ),
                 Some(ServiceState::Stopped) => (
-                    "settings.privilege.linux.helperReady",
-                    "ok",
-                    "settings.privilege.linux.noteHelperReady",
+                    "settings.privilege.linux.telemetryOff",
+                    "muted",
+                    "settings.privilege.linux.noteTelemetryOff",
                 ),
                 Some(ServiceState::NotInstalled) => (
-                    "settings.privilege.linux.helperMissing",
+                    "settings.privilege.linux.telemetryMissing",
                     "muted",
-                    "settings.privilege.linux.noteHelperMissing",
+                    "settings.privilege.linux.noteTelemetryMissing",
                 ),
                 _ => (
                     "settings.privilege.linux.standard",
@@ -1101,16 +1105,69 @@ impl Desktop {
                 ),
             }
         };
-        let note = div().child(label(note_key)).into_any_element();
+        let cache_on = argus_service::linux_telemetry::polkit_cache_enabled();
+        let note = div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(div().child(label(note_key)))
+            .when(!elevated && installed, |col| {
+                col.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(12.))
+                        .child(div().child(label("settings.privilege.linux.cacheLabel")))
+                        .child(self.toggle(
+                            "linux-polkit-cache",
+                            label("settings.privilege.linux.cacheLabel"),
+                            cache_on,
+                            busy,
+                            move |this, on, _window, cx| {
+                                cx.spawn(async move |weak, cx| {
+                                    let _ = std::thread::spawn(move || {
+                                        let _ = argus_service::linux_telemetry::set_polkit_cache(on);
+                                    })
+                                    .join();
+                                    let _ = weak.update(cx, |_this, cx| cx.notify());
+                                })
+                                .detach();
+                            },
+                            window,
+                            cx,
+                        )),
+                )
+            })
+            .into_any_element();
         let error = self
             .overlay
             .errors
-            .get("administrator")
+            .get("privilegedService")
             .cloned()
-            .or_else(|| self.overlay.errors.get("administratorStatus").cloned());
-        let error = self.card_error_opt("administrator", error, cx);
+            .or_else(|| self.overlay.errors.get("administrator").cloned());
+        let error = self.card_error_opt("privilegedService", error, cx);
+        let mut controls = Vec::new();
+        if !elevated && installed {
+            controls.push(self.toggle(
+                "linux-telemetry",
+                title.clone(),
+                running,
+                busy,
+                move |this, on, window, cx| {
+                    let action = if on {
+                        ManageServiceAction::Start
+                    } else {
+                        ManageServiceAction::Uninstall
+                    };
+                    this.service_action(action, window, cx);
+                },
+                window,
+                cx,
+            ));
+        }
         self.feature(
-            "administrator",
+            "privilegedService",
             "ShieldIcon",
             title,
             desc,
@@ -1118,7 +1175,7 @@ impl Desktop {
             tone,
             note,
             error,
-            Vec::new(),
+            controls,
             None,
         )
     }

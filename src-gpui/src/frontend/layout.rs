@@ -1912,7 +1912,8 @@ impl Desktop {
                 || (self.table_chrome.pointer_in_table
                     && self.hover_holds_order()
                     && !self.paused));
-        let room = self.statusbar_room(privilege, order_held, window, cx);
+        let show_privilege = !cfg!(target_os = "linux") || self.held.info.elevated;
+        let room = self.statusbar_room(privilege, show_privilege, order_held, window, cx);
         let (narrow, figures) = self.status_figures(room, window, cx);
         div()
             .pt(px(if compact { 0. } else { 6. }))
@@ -1964,31 +1965,34 @@ impl Desktop {
                 )
             })
             .child(self.refresh_control(narrow, cx))
-            .child(
-                div()
-                    .id("privilege-badge")
-                    .flex()
-                    .items_center()
-                    .gap(px(5.))
-                    .h(px(20.))
-                    .my(px(-2.))
-                    .px(px(8.))
-                    .border_1()
-                    .border_color(badge_border)
-                    .rounded_full()
-                    .text_color(badge_color)
-                    .child(icon("ShieldIcon", badge_color).size(px(12.)))
-                    .when(!narrow, |badge| {
-                        badge.child(label(&format!("shell.elevation.{privilege}")))
-                    })
-                    .tooltip(move |window, cx| widgets::tooltip(hint.clone(), window, cx)),
-            )
+            .when(show_privilege, |d| {
+                d.child(
+                    div()
+                        .id("privilege-badge")
+                        .flex()
+                        .items_center()
+                        .gap(px(5.))
+                        .h(px(20.))
+                        .my(px(-2.))
+                        .px(px(8.))
+                        .border_1()
+                        .border_color(badge_border)
+                        .rounded_full()
+                        .text_color(badge_color)
+                        .child(icon("ShieldIcon", badge_color).size(px(12.)))
+                        .when(!narrow, |badge| {
+                            badge.child(label(&format!("shell.elevation.{privilege}")))
+                        })
+                        .tooltip(move |window, cx| widgets::tooltip(hint.clone(), window, cx)),
+                )
+            })
             .into_any_element()
     }
     /// Room for figures with labelled controls and with icon-only controls.
     fn statusbar_room(
         &self,
         privilege: &str,
+        show_privilege: bool,
         order_held: bool,
         window: &Window,
         cx: &App,
@@ -2007,10 +2011,13 @@ impl Desktop {
         // divider; the pause button.
         let compact_refresh = px(2. + (7. + 6. + 6. + 12. + 6.) + 1. + (6. + 12. + 6.));
         let refresh = compact_refresh + px(6.) + text(&self.refresh_reading());
-        let privilege = named + text(&label(&format!("shell.elevation.{privilege}")));
-        // The version, the figures, the refresh control and the privilege.
-        let mut need = px(16. * 2. + 20. * 3.) + lead + refresh + privilege;
-        let mut compact = px(8. * 2. + 4. * 3.) + lead + compact_refresh + badge + px(12.);
+        let mut need = px(16. * 2. + 20. * 2.) + lead + refresh;
+        let mut compact = px(8. * 2. + 4. * 2.) + lead + compact_refresh;
+        if show_privilege {
+            let privilege_w = named + text(&label(&format!("shell.elevation.{privilege}")));
+            need += px(20.) + privilege_w;
+            compact += px(4.) + badge + px(12.);
+        }
         if order_held {
             need += px(20.) + named + text(&label("shell.status.orderHeld"));
             compact += px(4.) + badge + px(12.);

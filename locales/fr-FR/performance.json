@@ -423,7 +423,7 @@
     "noWarnings": "Aucun",
     "healthMissing": {
       "accessDenied": "L’accès aux informations sur l’état du disque a été refusé.",
-      "restartAsRoot": "Droits insuffisants pour lire l’état du disque. Dans Paramètres → Autorisations, choisissez « Restart as root » et réessayez.",
+      "restartAsRoot": "You need elevated access to read disk health data. Enable “Restricted hardware telemetry (read-only)” in Settings → Permissions, then try again.",
       "unsupported": "Le périphérique ou le pilote ne fournit pas d’informations lisibles sur l’état du disque.",
       "unavailable": "Les informations sur l’état du disque sont temporairement indisponibles.",
       "invalidData": "Le périphérique a renvoyé des données d’intégrité du disque non valides.",

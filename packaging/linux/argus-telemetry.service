@@ -1,0 +1,29 @@
+[Unit]
+Description=Argus Read-Only Hardware Telemetry Service
+Documentation=https://github.com/PM-yanmao/argus-linux
+After=dbus.service
+
+[Service]
+Type=dbus
+BusName=dev.argus.taskmanager.Telemetry1
+ExecStart=/usr/lib/argus/argus-telemetry
+Restart=on-failure
+RestartSec=3
+
+# Hardening: strictly read-only hardware collection.
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ProtectControlGroups=true
+ProtectKernelModules=true
+RestrictAddressFamilies=AF_UNIX
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+CapabilityBoundingSet=CAP_SYS_RAWIO CAP_SYS_ADMIN CAP_DAC_READ_SEARCH
+AmbientCapabilities=
+
+[Install]
+WantedBy=multi-user.target
