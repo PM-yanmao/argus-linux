@@ -1334,6 +1334,7 @@ impl Desktop {
                     _ => self.head_cell(key.trim_start_matches("Thermal ").to_owned(), None),
                 }));
                 let digits = if matches!(suffix, "%" | "Peak W") { 1 } else { 0 };
+                let plain = |value: String| div().child(value).into_any_element();
                 let rows = raw
                     .linux_counters
                     .iter()
