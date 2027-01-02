@@ -534,7 +534,12 @@ impl Desktop {
             }
             "privilege" => {
                 #[cfg(target_os = "linux")]
-                cards.push(self.linux_privilege_card(window, cx));
+                {
+                    cards.push(self.linux_privilege_card(window, cx));
+                    if let Some(cache_card) = self.linux_polkit_cache_card(window, cx) {
+                        cards.push(cache_card);
+                    }
+                }
                 #[cfg(not(target_os = "linux"))]
                 {
                     cards.push(self.administrator_card(window, cx));

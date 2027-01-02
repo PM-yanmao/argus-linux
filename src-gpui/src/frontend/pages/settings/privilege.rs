@@ -1105,41 +1105,7 @@ impl Desktop {
                 ),
             }
         };
-        let cache_on = argus_service::linux_telemetry::polkit_cache_enabled();
-        let note = div()
-            .flex()
-            .flex_col()
-            .gap(px(8.))
-            .child(div().child(label(note_key)))
-            .when(!elevated && installed, |col| {
-                col.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(12.))
-                        .child(div().child(label("settings.privilege.linux.cacheLabel")))
-                        .child(self.toggle(
-                            "linux-polkit-cache",
-                            label("settings.privilege.linux.cacheLabel"),
-                            cache_on,
-                            busy,
-                            move |this, on, _window, cx| {
-                                cx.spawn(async move |weak, cx| {
-                                    let _ = std::thread::spawn(move || {
-                                        let _ = argus_service::linux_telemetry::set_polkit_cache(on);
-                                    })
-                                    .join();
-                                    let _ = weak.update(cx, |_this, cx| cx.notify());
-                                })
-                                .detach();
-                            },
-                            window,
-                            cx,
-                        )),
-                )
-            })
-            .into_any_element();
+        let note = div().child(label(note_key)).into_any_element();
         let error = self
             .overlay
             .errors
@@ -1178,6 +1144,53 @@ impl Desktop {
             controls,
             None,
         )
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn linux_polkit_cache_card(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<SectionCard> {
+        use argus_service::ServiceState;
+        let elevated = self.held.info.elevated;
+        let state = self.held.privilege.get().map(|s| s.state);
+        let installed = !matches!(state, None | Some(ServiceState::NotInstalled));
+        if elevated || !installed {
+            return None;
+        }
+        let busy = self.overlay.busy.contains("privilegedService");
+        let cache_on = argus_service::linux_telemetry::polkit_cache_enabled();
+        let title = label("settings.privilege.linux.cacheLabel");
+        let desc = label("settings.privilege.linux.noteStandard");
+        let toggle = self.toggle(
+            "linux-polkit-cache",
+            title.clone(),
+            cache_on,
+            busy,
+            move |_this, on, _window, cx| {
+                cx.spawn(async move |weak, cx| {
+                    let _ = std::thread::spawn(move || {
+                        let _ = argus_service::linux_telemetry::set_polkit_cache(on);
+                    })
+                    .join();
+                    let _ = weak.update(cx, |_this, cx| cx.notify());
+                })
+                .detach();
+            },
+            window,
+            cx,
+        );
+        let terms = vec![title.clone(), desc.clone()];
+        let element = self.setting(
+            "linuxPolkitCache",
+            self.glyph("ShieldIcon"),
+            title,
+            Some(desc.into_any_element()),
+            None,
+            vec![toggle],
+        );
+        Some(SectionCard::new(element, terms))
     }
 
     pub(in crate::frontend) fn administrator_card(

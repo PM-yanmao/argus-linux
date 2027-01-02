@@ -1277,7 +1277,7 @@ impl Desktop {
                 div()
                     .text_size(theme::font(14.))
                     .font_weight(theme::LABEL_WEIGHT)
-                    .child(format!("Linux · {}", label("performance.cpu.tabs.details"))),
+                    .child(format!("Linux · {}", label("performance.cpu.page.details"))),
             )
             .child(
                 div()
