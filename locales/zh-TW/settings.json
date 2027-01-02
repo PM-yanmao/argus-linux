@@ -230,15 +230,21 @@
       "action": "修復服務"
     },
     "linux": {
-      "title": "系統管理員權限（sudo / pkexec）",
-      "desc": "取得 root 權限以管理所有系統處理程序、讀取受限 DMI/IO 資訊及直接控制系統服務。",
+      "title": "特權助手（D-Bus / Polkit）",
+      "desc": "以一般使用者執行介面，僅在管理其他使用者程序、控制系統服務、中斷連線或讀取受限磁碟健康資訊時按需透過 Polkit 請求授權。",
       "requesting": "正在要求授權…",
       "elevated": "已取得 root 權限（UID 0）",
       "standard": "目前為標準使用者權限",
-      "noteStandard": "從這裡提權後，主程式以系統管理員身分執行，系統匣和小工具仍由目前使用者執行。",
+      "noteStandard": "目前僅使用一般使用者權限。系統套件安裝後將自動啟用按需特權助手。",
       "noteConnected": "已連線一般使用者的桌面工作階段。系統匣和小工具不使用系統管理員權限。",
-      "noteDisconnected": "未連線一般使用者的桌面工作階段。請用一般使用者啟動 Argus，再從這裡提權。",
-      "restartAsRoot": "以系統管理員權限重新啟動"
+      "noteDisconnected": "未連線一般使用者的桌面工作階段。系統匣和小工具同步暫不可用。",
+      "restartAsRoot": "以系統管理員權限重新啟動",
+      "helperRunning": "特權助手執行中",
+      "helperReady": "特權助手已就緒（按需啟動）",
+      "helperMissing": "未安裝特權助手",
+      "noteHelperActive": "特權助手正在背景按需處理授權請求，閒置 60 秒後自動結束。",
+      "noteHelperReady": "已偵測到系統安裝的特權助手；執行需要系統管理員權限的操作時將顯示 Polkit 授權對話方塊。",
+      "noteHelperMissing": "未偵測到 argus-helper（例如 AppImage 或原始碼執行）。僅支援目前使用者權限範圍內的操作。"
     }
   },
   "taskManager": {

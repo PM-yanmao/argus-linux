@@ -252,15 +252,21 @@
       "action": "サービスを修復"
     },
     "linux": {
-      "title": "Root privileges (sudo / pkexec)",
-      "desc": "Run with root privileges to manage all system processes, read restricted DMI/I/O telemetry, and control system services directly.",
+      "title": "Privileged helper (D-Bus / Polkit)",
+      "desc": "Keep the interface unprivileged and authorize only on demand through Polkit when managing other users' processes, system services, TCP connections, or restricted disk health telemetry.",
       "requesting": "Requesting authorization…",
       "elevated": "Running as root (UID 0)",
       "standard": "Running as standard user",
-      "noteStandard": "Restart here to run Argus as root while keeping the tray and widgets in your user session.",
+      "noteStandard": "Using standard user permissions. Installing a system package enables the on-demand privileged helper.",
       "noteConnected": "Connected to the user session. The tray and widgets run without root privileges.",
-      "noteDisconnected": "No user session connected. Start Argus as a regular user and restart as root here.",
-      "restartAsRoot": "Restart as root"
+      "noteDisconnected": "No user session connected. Tray and widget sync are unavailable.",
+      "restartAsRoot": "Restart as root",
+      "helperRunning": "Helper active",
+      "helperReady": "Helper ready (on demand)",
+      "helperMissing": "Helper not installed",
+      "noteHelperActive": "The helper is handling authorized requests and exits automatically after 60 seconds idle.",
+      "noteHelperReady": "System helper detected; actions requiring administrator rights will prompt via Polkit.",
+      "noteHelperMissing": "argus-helper was not found (e.g. AppImage or dev build). Only current-user actions are available."
     }
   },
   "taskManager": {

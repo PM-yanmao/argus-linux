@@ -252,14 +252,20 @@
       "action": "修复服务"
     },
     "linux": {
-      "title": "管理员权限（sudo / pkexec）",
-      "desc": "获取 root 权限以管理所有系统进程、读取受限 DMI/IO 信息及直接控制系统服务。",
+      "title": "特权助手（D-Bus / Polkit）",
+      "desc": "以普通用户运行界面，仅在管理其他用户进程、控制系统服务、断开连接或读取受限磁盘健康信息时按需通过 Polkit 请求授权。",
       "requesting": "正在请求授权…",
       "elevated": "已获取 root 权限（UID 0）",
       "standard": "当前为标准用户权限",
-      "noteStandard": "从这里提权后，主程序以管理员身份运行，托盘和小组件仍由当前用户运行。",
+      "helperRunning": "特权助手运行中",
+      "helperReady": "特权助手已就绪（按需启动）",
+      "helperMissing": "未安装特权助手",
+      "noteStandard": "当前仅使用普通用户权限。系统包安装后将自动启用按需特权助手。",
+      "noteHelperActive": "特权助手正在后台按需处理授权请求，空闲 60 秒后自动退出。",
+      "noteHelperReady": "已检测到系统安装的特权助手；执行需要管理员权限的操作时将弹出 Polkit 授权框。",
+      "noteHelperMissing": "未检测到 argus-helper（例如 AppImage 或源码运行）。仅支持当前用户权限范围内的操作。",
       "noteConnected": "已连接普通用户的桌面会话。托盘和小组件不使用管理员权限。",
-      "noteDisconnected": "未连接普通用户的桌面会话。请用普通用户启动 Argus，再从这里提权。",
+      "noteDisconnected": "未连接普通用户的桌面会话。托盘和小组件同步暂不可用。",
       "restartAsRoot": "以管理员权限重启"
     }
   },

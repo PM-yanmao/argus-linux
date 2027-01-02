@@ -1055,37 +1055,53 @@ impl Desktop {
         (view, error, controls)
     }
 
-    /// Running Argus as administrator through the one-time grant.
+    /// On-demand D-Bus/Polkit helper status (or root session bridge status when launched via sudo).
     #[cfg(target_os = "linux")]
     pub(super) fn linux_privilege_card(
         &self,
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> SectionCard {
+        use argus_service::ServiceState;
         let elevated = self.held.info.elevated;
-        let busy = self.overlay.busy.contains("administrator");
+        let helper_state = self.held.privilege.get().map(|s| s.state);
         let title = label("settings.privilege.linux.title");
         let desc = label("settings.privilege.linux.desc");
-        let state = label(if busy {
-            "settings.privilege.linux.requesting"
-        } else if elevated {
-            "settings.privilege.linux.elevated"
+        let (state_key, tone, note_key) = if elevated {
+            (
+                "settings.privilege.linux.elevated",
+                "ok",
+                if crate::shell::bridge::connected() {
+                    "settings.privilege.linux.noteConnected"
+                } else {
+                    "settings.privilege.linux.noteDisconnected"
+                },
+            )
         } else {
-            "settings.privilege.linux.standard"
-        });
-        let tone = if busy {
-            "busy"
-        } else if elevated {
-            "ok"
-        } else {
-            "muted"
+            match helper_state {
+                Some(ServiceState::Running) => (
+                    "settings.privilege.linux.helperRunning",
+                    "ok",
+                    "settings.privilege.linux.noteHelperActive",
+                ),
+                Some(ServiceState::Stopped) => (
+                    "settings.privilege.linux.helperReady",
+                    "ok",
+                    "settings.privilege.linux.noteHelperReady",
+                ),
+                Some(ServiceState::NotInstalled) => (
+                    "settings.privilege.linux.helperMissing",
+                    "muted",
+                    "settings.privilege.linux.noteHelperMissing",
+                ),
+                _ => (
+                    "settings.privilege.linux.standard",
+                    "muted",
+                    "settings.privilege.linux.noteStandard",
+                ),
+            }
         };
-        let note_text = label(match (elevated, crate::shell::bridge::connected()) {
-            (false, _) => "settings.privilege.linux.noteStandard",
-            (true, true) => "settings.privilege.linux.noteConnected",
-            (true, false) => "settings.privilege.linux.noteDisconnected",
-        });
-        let note = div().child(note_text).into_any_element();
+        let note = div().child(label(note_key)).into_any_element();
         let error = self
             .overlay
             .errors
@@ -1093,44 +1109,16 @@ impl Desktop {
             .cloned()
             .or_else(|| self.overlay.errors.get("administratorStatus").cloned());
         let error = self.card_error_opt("administrator", error, cx);
-        let mut controls = Vec::new();
-        if !elevated {
-            let btn_label = label("settings.privilege.linux.restartAsRoot");
-            controls.push(
-                self.btn("linux-elevate", btn_label, Some("ShieldIcon"), Tone::Accent)
-                    .inert(busy)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        if this.overlay.busy.contains("administrator") {
-                            return;
-                        }
-                        this.overlay.errors.remove("administrator");
-                        this.overlay.busy.insert("administrator".into());
-                        this.request(
-                            crate::app_command::AppCommand::SetAdministratorMode {
-                                enabled: true,
-                                defer: false,
-                                repair: None,
-                            },
-                            Some(Answer::Administrator),
-                            crate::app_command::RequestMeta::default(),
-                            window,
-                            cx,
-                        );
-                        cx.notify();
-                    }))
-                    .into_any_element(),
-            );
-        }
         self.feature(
             "administrator",
             "ShieldIcon",
             title,
             desc,
-            state,
+            label(state_key),
             tone,
             note,
             error,
-            controls,
+            Vec::new(),
             None,
         )
     }
