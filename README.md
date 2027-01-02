@@ -56,7 +56,7 @@ chmod +x ./Argus-Linux-*-"$(uname -m)".AppImage
 
 ## 主要特性
 
-- **原生桌面与小组件**：基于 GPUI 的 Wayland / X11 渲染，支持无边框窗口与 `StatusNotifierItem` 系统托盘（实时 CPU/RAM 悬浮提示、动态菜单）。桌面和任务栏小组件当前仅支持 **KDE Plasma 6**，其他桌面会保留偏好并自动禁用；欢迎参考 [小组件入口](src-gpui/src/linux/widgets.rs) 与 [KDE 后端](src-gpui/src/linux/widget/kde.rs) 贡献支持。
+- **原生桌面与小组件**：基于 GPUI 的 Wayland / X11 渲染，支持无边框窗口与 `StatusNotifierItem` 系统托盘（实时 CPU/RAM 悬浮提示、动态菜单）。桌面和任务栏小组件当前支持 **KDE Plasma 6** 与 **Cinnamon**，其他桌面会保留偏好并自动禁用；欢迎参考 [小组件入口](src-gpui/src/linux/widgets.rs)、[KDE 后端](src-gpui/src/linux/widget/kde.rs) 与 [Cinnamon 后端](src-gpui/src/linux/widget/cinnamon.rs) 贡献支持。
 - **进程管理与安全防护**：支持应用/树/列表视图、多字段搜索排序、结束进程树、调节 `nice` / `ioprio` / CPU 亲和性，以及句柄、文件、模块和线程检查。发送信号前通过 `pidfd` 核对进程启动时间，并拦截桌面合成器与会话管理器（如 `kwin_wayland`、`plasmashell`、`gnome-shell`、`Hyprland`、`sway`、`Xorg`、`systemd --user` 等）防误杀。
 - **硬件监控**：
   - **CPU**：核心负载与频率、拓扑分类、封装与分核温度（`coretemp` / `k10temp` / `zenpower*` / `cpu_thermal`）、RAPL 与 hwmon 功耗。

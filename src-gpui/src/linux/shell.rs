@@ -92,9 +92,55 @@ pub(crate) mod desk {
         *RECT.lock().unwrap()
     }
     static LAST_HWND: std::sync::Mutex<Option<isize>> = std::sync::Mutex::new(None);
+    fn x11_work_area() -> Option<[i32; 4]> {
+        use x11rb::{
+            connection::Connection,
+            protocol::xproto::{AtomEnum, ConnectionExt},
+        };
+        let (conn, screen_num) = x11rb::connect(None).ok()?;
+        let screen = conn.setup().roots.get(screen_num)?;
+        let root = screen.root;
+        let fallback = [
+            0,
+            0,
+            i32::from(screen.width_in_pixels),
+            i32::from(screen.height_in_pixels),
+        ];
+        let atom = |name: &[u8]| -> Option<u32> {
+            Some(conn.intern_atom(false, name).ok()?.reply().ok()?.atom)
+        };
+        let desktop = atom(b"_NET_CURRENT_DESKTOP")
+            .and_then(|a| conn.get_property(false, root, a, AtomEnum::CARDINAL, 0, 1).ok()?.reply().ok())
+            .and_then(|r| r.value32()?.next())
+            .unwrap_or(0) as usize;
+        let workarea = atom(b"_NET_WORKAREA")
+            .and_then(|a| conn.get_property(false, root, a, AtomEnum::CARDINAL, 0, 256).ok()?.reply().ok())
+            .and_then(|r| {
+                let vals: Vec<i32> = r.value32()?.map(|v| v as i32).collect();
+                let base = desktop.checked_mul(4)?;
+                let slice = vals.get(base..base + 4).or_else(|| vals.get(0..4))?;
+                let [x, y, w, h] = [slice[0], slice[1], slice[2], slice[3]];
+                (w > 0 && h > 0).then_some([x, y, x.saturating_add(w), y.saturating_add(h)])
+            });
+        workarea.or(Some(fallback))
+    }
+    fn inside(x: i32, y: i32, w: i32, h: i32, work: [i32; 4]) -> (i32, i32) {
+        (
+            x.min(work[2].saturating_sub(w)).max(work[0]),
+            y.min(work[3].saturating_sub(h)).max(work[1]),
+        )
+    }
+    fn kept(x: i32, old_width: i32, width: i32, work: [i32; 4]) -> i32 {
+        if x + old_width / 2 > work[0] + (work[2] - work[0]) / 2 {
+            x + old_width - width
+        } else {
+            x
+        }
+    }
     pub(crate) fn set_look(look: &crate::settings::DesktopMonitor) {
         if let Some(hwnd) = *LAST_HWND.lock().unwrap() {
             let _ = crate::activation::keep_on_top(hwnd, look.topmost);
+            let _ = crate::activation::set_window_opacity(hwnd, look.opacity);
         }
     }
     pub(crate) fn update_readings(_snapshot: &Snapshot) {}
@@ -116,6 +162,7 @@ pub(crate) mod desk {
         {
             *LAST_HWND.lock().unwrap() = Some(_hwnd.0);
             let _ = crate::activation::hide_widget_from_taskbar(_hwnd.0);
+            let _ = crate::activation::set_window_opacity(_hwnd.0, _settings.opacity);
             use x11rb::protocol::xproto::{ConfigureWindowAux, ConnectionExt};
             if let Ok(cookie) = c.configure_window(w, &ConfigureWindowAux::new().x(_x).y(_y)) {
                 let _ = cookie.check();
@@ -166,23 +213,77 @@ pub(crate) mod desk {
         (_left, _y)
     }
     pub(crate) fn resized(_x: i32, _y: i32, _before: i32, _after: i32, _h: i32) -> (i32, i32) {
-        (_x, _y)
+        match x11_work_area() {
+            Some(work) => inside(kept(_x, _before, _after, work), _y, _after, _h, work),
+            None => (_x, _y),
+        }
     }
     pub(crate) fn origin(_pos: Option<[i32; 2]>, _w: i32, _h: i32, _margin: i32) -> (i32, i32) {
+        if let Some(work) = x11_work_area() {
+            return match _pos {
+                Some([x, y]) => inside(x, y, _w, _h, work),
+                None => inside(work[2] - _w - _margin, work[1] + _margin, _w, _h, work),
+            };
+        }
         _pos.map_or((_margin, _margin), |[x, y]| (x, y))
     }
     pub(crate) fn work_width(_at: Option<(i32, i32)>) -> i32 {
-        1920
+        x11_work_area().map_or(1920, |[l, _, r, _]| (r - l).max(1))
     }
     pub(crate) fn set_spots(_spots: Vec<Spot>) {}
     pub(crate) fn visible(_hwnd: WindowHandle) -> bool {
+        if let Ok(w) = u32::try_from(_hwnd.0)
+            && w > 0
+            && let Ok((c, _)) = x11rb::connect(None)
+        {
+            use x11rb::protocol::xproto::{ConnectionExt, MapState};
+            if let Ok(cookie) = c.get_window_attributes(w)
+                && let Ok(attr) = cookie.reply()
+            {
+                return attr.map_state == MapState::VIEWABLE;
+            }
+        }
         false
     }
     pub(crate) fn on_screen(_hwnd: WindowHandle) -> bool {
+        if let Ok(w) = u32::try_from(_hwnd.0)
+            && w > 0
+            && let Some(work) = x11_work_area()
+            && let Ok((c, n)) = x11rb::connect(None)
+        {
+            use x11rb::{connection::Connection, protocol::xproto::ConnectionExt};
+            if let Ok(geom) = c.get_geometry(w).ok().and_then(|ck| ck.reply().ok()).ok_or(())
+                && let Ok(pos) = c
+                    .translate_coordinates(w, c.setup().roots[n].root, 0, 0)
+                    .ok()
+                    .and_then(|ck| ck.reply().ok())
+                    .ok_or(())
+            {
+                let x = i32::from(pos.dst_x);
+                let y = i32::from(pos.dst_y);
+                let gw = i32::from(geom.width);
+                let gh = i32::from(geom.height);
+                return x >= work[0] && y >= work[1] && x + gw <= work[2] && y + gh <= work[3];
+            }
+        }
         false
     }
     pub(crate) fn spot_count() -> usize {
         0
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::{inside, kept};
+
+        #[test]
+        fn x11_geometry_clamping_and_right_edge_anchor() {
+            let work = [0, 28, 1920, 1040];
+            assert_eq!(inside(2000, -10, 300, 200, work), (1620, 28));
+            assert_eq!(inside(-50, 999, 300, 200, work), (0, 840));
+            assert_eq!(kept(1500, 300, 400, work), 1400);
+            assert_eq!(kept(100, 300, 400, work), 100);
+        }
     }
 }
 
