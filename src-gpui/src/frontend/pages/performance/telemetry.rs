@@ -559,50 +559,8 @@ impl Desktop {
             }
         }
 
-        #[cfg(target_os = "linux")]
-        if let Some(raw) = &hw.cpu_sensors {
-            for (suffix, id, title) in [
-                ("Thermal", "linux-throttle", "performance.cpu.thermalThrottle"),
-                ("MHz", "linux-clocks", "performance.cpu.speed"),
-                ("Peak W", "linux-peak", "performance.gpu.powerLimit"),
-                ("%", "linux-residency", "performance.cpu.idleTitle"),
-            ] {
-                let keys = raw.linux_counters.iter()
-                    .flat_map(|(_, values)| values.keys())
-                    .filter(|key| key.starts_with(suffix) || key.ends_with(suffix))
-                    .collect::<std::collections::BTreeSet<_>>();
-                if keys.is_empty() {
-                    continue;
-                }
-                let mut head = vec![self.head_cell("CPU / PKG".into(), None)];
-                head.extend(keys.iter().map(|key| {
-                    match key.as_str() {
-                        "Base MHz" => self.head_cell(label("performance.cpu.baseSpeed"), Some("MHz")),
-                        "Avg MHz" => self.head_cell(label("performance.cpu.metrics.averageMhz"), Some("MHz")),
-                        _ => self.head_cell(key.trim_start_matches("Thermal ").to_owned(), None),
-                    }
-                }));
-                let rows = raw.linux_counters.iter().filter_map(|(name, values)| {
-                    if !keys.iter().any(|k| values.contains_key(*k)) {
-                        return None;
-                    }
-                    let mut row = vec![plain(name.clone())];
-                    row.extend(keys.iter().map(|key| {
-                        plain(reading(values.get(*key).copied(), if matches!(suffix, "%" | "Peak W") { 1 } else { 0 }))
-                    }));
-                    Some(row)
-                }).collect();
-                let summary = (suffix == "Thermal").then(|| label("performance.cpu.limitHistoryHint"));
-                cards.push(self.card(label(title), None, summary, false, self.sensor_table(id, head, rows, cx)));
-            }
-        }
         let idle = &hw.cpu_idle;
-        #[cfg(target_os = "linux")]
-        let detailed_idle = hw.cpu_sensors.as_ref().is_some_and(|s| s.linux_counters.iter()
-            .any(|(_, values)| values.keys().any(|k| k.starts_with("OS "))));
-        #[cfg(not(target_os = "linux"))]
-        let detailed_idle = false;
-        if !detailed_idle && let Some(summary) = self.idle_summary(sensors, idle) {
+        if let Some(summary) = self.idle_summary(sensors, idle) {
             cards.push(self.card(
                 label("performance.cpu.idleTitle"),
                 None,
@@ -610,6 +568,13 @@ impl Desktop {
                 false,
                 self.idle_states(sensors, idle, card_width / text_scale, cx),
             ));
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(raw) = &hw.cpu_sensors
+            && !raw.linux_counters.is_empty()
+            && let Some(card) = self.linux_counters_card(raw, window, cx)
+        {
+            cards.push(card);
         }
         div()
             .flex()
@@ -1255,5 +1220,217 @@ impl Desktop {
             );
         }
         body.into_any_element()
+    }
+    /// Default-collapsed section holding Linux kernel per-CPU/package counter tables
+    /// (thermal throttle, clocks, peak power, and detailed idle residency).
+    #[cfg(target_os = "linux")]
+    fn linux_counters_card(
+        &self,
+        raw: &argus_core::hardware::CpuSensors,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let groups = [
+            ("Thermal", "linux-throttle", "performance.cpu.thermalThrottle"),
+            ("MHz", "linux-clocks", "performance.cpu.speed"),
+            ("Peak W", "linux-peak", "performance.gpu.powerLimit"),
+            ("%", "linux-residency", "performance.cpu.idlePerCore"),
+        ];
+        let active: Vec<_> = groups
+            .into_iter()
+            .filter_map(|(suffix, id, title)| {
+                let mut keys: Vec<&String> = raw
+                    .linux_counters
+                    .iter()
+                    .flat_map(|(_, values)| values.keys())
+                    .filter(|key| key.starts_with(suffix) || key.ends_with(suffix))
+                    .collect();
+                keys.sort_by_key(|key| linux_counter_sort_key(key));
+                keys.dedup();
+                (!keys.is_empty()).then_some((suffix, id, title, keys))
+            })
+            .collect();
+        if active.is_empty() {
+            return None;
+        }
+        let state = window.use_keyed_state(
+            SharedString::from("cpu-linux-counters-open"),
+            cx,
+            |_, _| false,
+        );
+        let expanded = *state.read(cx);
+        let p = self.nav.palette;
+        let owner = cx.entity().downgrade();
+        let has_both_idle_sources = active.iter().any(|(suffix, _, _, keys)| {
+            *suffix == "%"
+                && keys.iter().any(|k| k.starts_with("OS "))
+                && keys.iter().any(|k| k.starts_with("HW "))
+        });
+        let toggle = div()
+            .id("cpu-linux-counters-toggle")
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_4()
+            .cursor_pointer()
+            .child(
+                div()
+                    .text_size(theme::font(14.))
+                    .font_weight(theme::LABEL_WEIGHT)
+                    .child(format!("Linux · {}", label("performance.cpu.tabs.details"))),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .text_size(theme::font(12.))
+                    .text_color(p.accent)
+                    .child(label(if expanded {
+                        "common.collapse"
+                    } else {
+                        "common.expand"
+                    }))
+                    .child(
+                        icon(
+                            if expanded { "ChevronUp" } else { "ChevronDown" },
+                            p.accent,
+                        )
+                        .size(px(12.)),
+                    ),
+            )
+            .on_click(move |_, _, cx| {
+                state.update(cx, |open, _| *open = !*open);
+                let _ = owner.update(cx, |_, cx| cx.notify());
+            });
+        let mut card = self.card_frame(false).child(toggle);
+        if expanded {
+            let mut body = div().mt(px(14.)).flex().flex_col().gap(px(20.));
+            for (suffix, id, title, keys) in active {
+                let mut head = vec![self.head_cell("CPU / PKG".into(), None)];
+                head.extend(keys.iter().map(|key| match key.as_str() {
+                    "Base MHz" => self.head_cell(label("performance.cpu.baseSpeed"), Some("MHz")),
+                    "Avg MHz" => self.head_cell(
+                        label("performance.cpu.metrics.averageMhz"),
+                        Some("MHz"),
+                    ),
+                    "Peak W" => self.head_cell("Peak".into(), Some("W")),
+                    _ if suffix == "%" => {
+                        let trimmed = key.trim_end_matches(" %");
+                        let name = if has_both_idle_sources {
+                            trimmed.to_owned()
+                        } else {
+                            trimmed
+                                .strip_prefix("OS ")
+                                .or_else(|| trimmed.strip_prefix("HW "))
+                                .unwrap_or(trimmed)
+                                .to_owned()
+                        };
+                        self.head_cell(name, Some("%"))
+                    }
+                    _ if suffix == "MHz" => {
+                        self.head_cell(key.trim_end_matches(" MHz").to_owned(), Some("MHz"))
+                    }
+                    _ => self.head_cell(key.trim_start_matches("Thermal ").to_owned(), None),
+                }));
+                let digits = if matches!(suffix, "%" | "Peak W") { 1 } else { 0 };
+                let rows = raw
+                    .linux_counters
+                    .iter()
+                    .filter_map(|(name, values)| {
+                        if !keys.iter().any(|k| values.contains_key(*k)) {
+                            return None;
+                        }
+                        let mut row = vec![plain(name.clone())];
+                        row.extend(
+                            keys.iter()
+                                .map(|key| plain(reading(values.get(*key).copied(), digits))),
+                        );
+                        Some(row)
+                    })
+                    .collect();
+                let mut section = div().min_w_0().child(
+                    div()
+                        .mb(px(10.))
+                        .flex()
+                        .items_baseline()
+                        .justify_between()
+                        .gap_4()
+                        .child(
+                            div()
+                                .text_size(theme::font(13.))
+                                .font_weight(theme::LABEL_WEIGHT)
+                                .child(label(title)),
+                        )
+                        .when(suffix == "Thermal", |d| {
+                            d.child(
+                                div()
+                                    .text_size(theme::font(12.))
+                                    .text_color(p.muted)
+                                    .child(label("performance.cpu.limitHistoryHint")),
+                            )
+                        }),
+                );
+                section = section.child(self.sensor_table(id, head, rows, cx));
+                body = body.child(section);
+            }
+            card = card.child(body);
+        }
+        Some(card.into_any_element())
+    }
+}
+
+/// Natural sort key for Linux counter columns so idle states order as
+/// POLL, C1, C1E, C6S, C10 (OS before HW) instead of lexicographic order.
+#[cfg(target_os = "linux")]
+fn linux_counter_sort_key(key: &str) -> (u8, u8, u32, String) {
+    let (group, rest) = if let Some(s) = key.strip_prefix("OS ") {
+        (0, s)
+    } else if let Some(s) = key.strip_prefix("HW ") {
+        (1, s)
+    } else {
+        (2, key)
+    };
+    let name = rest.trim_end_matches(" %");
+    if name.eq_ignore_ascii_case("POLL") {
+        return (group, 0, 0, String::new());
+    }
+    if let Some(after_c) = name.strip_prefix('C') {
+        let digits_len = after_c.bytes().take_while(|b| b.is_ascii_digit()).count();
+        if digits_len > 0
+            && let Ok(num) = after_c[..digits_len].parse::<u32>()
+        {
+            return (group, 1, num, after_c[digits_len..].to_owned());
+        }
+    }
+    (group, 2, 0, key.to_owned())
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::linux_counter_sort_key;
+
+    #[test]
+    fn linux_idle_columns_sort_naturally() {
+        let mut keys = vec![
+            "OS C10 %",
+            "HW C6 %",
+            "OS C1E %",
+            "OS POLL %",
+            "OS C6S %",
+            "OS C1 %",
+        ];
+        keys.sort_by_key(|k| linux_counter_sort_key(k));
+        assert_eq!(
+            keys,
+            vec![
+                "OS POLL %",
+                "OS C1 %",
+                "OS C1E %",
+                "OS C6S %",
+                "OS C10 %",
+                "HW C6 %",
+            ]
+        );
     }
 }
