@@ -322,21 +322,10 @@ pub fn run(args: &[String]) -> Result<()> {
 
 fn invoke(name: &str, op: &str) -> Result<()> {
     timer(name)?;
-    let result = if crate::privilege::is_elevated() {
-        run(&[op.into(), name.into()])
-    } else {
-        let status = Command::new("/usr/bin/pkexec")
-            .arg(std::env::current_exe().map_err(|_| ActionError::Failed)?)
-            .args(["--argus-service-action", op, name])
-            .status()
-            .map_err(|_| ActionError::AccessDenied)?;
-        match status.code() {
-            Some(0) => Ok(()),
-            Some(3) => Err(ActionError::Refused),
-            Some(126 | 127) => Err(ActionError::AccessDenied),
-            _ => Err(ActionError::Failed),
-        }
-    };
+    if !crate::privilege::is_elevated() {
+        return Err(ActionError::AccessDenied);
+    }
+    let result = run(&[op.into(), name.into()]);
     super::invalidate_caches(true);
     result
 }

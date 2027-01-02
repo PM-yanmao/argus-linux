@@ -61,6 +61,7 @@ jobs:
       - name: Run unit tests
         run: |
           cargo test -p argus-core --lib linux
+          cargo test -p argus-service --lib
           cargo test -p argus-view-logic --lib
           cargo test -p argus-app --test build_kind
 
@@ -87,7 +88,8 @@ jobs:
             test "$RELEASE_TAG" = "v${expected_build}"
             export ARGUS_BUILD_METADATA=""
           fi
-          cargo build --locked --release --bin argus
+          cargo build --locked --release -p argus --bin argus
+          cargo build --locked --release -p argus-service --bin argus-helper
           build_info="$(./target/release/argus --argus-build-info)"
           echo "$build_info"
           BUILD_INFO="$build_info" CARGO_VER="$cargo_ver" EXPECTED_BUILD="$expected_build" RELEASE_TAG="$RELEASE_TAG" python3 - <<'PY'
@@ -103,9 +105,9 @@ jobs:
           else:
               assert info["build"].startswith(expected), f"unexpected build: {info}"
           PY
-          # Verify the native loader and non-GUI entry point, without touching any process.
+          # Verify the privileged helper refuses to run without root.
           result=0
-          ./target/release/argus --argus-process-action || result=$?
+          ./target/release/argus-helper || result=$?
           test "$result" = 1
 
       - name: Package DEB
@@ -195,7 +197,8 @@ jobs:
             test "$RELEASE_TAG" = "v${expected_build}"
             export ARGUS_BUILD_METADATA=""
           fi
-          cargo build --locked --release --bin argus
+          cargo build --locked --release -p argus --bin argus
+          cargo build --locked --release -p argus-service --bin argus-helper
           build_info="$(./target/release/argus --argus-build-info)"
           echo "$build_info"
           BUILD_INFO="$build_info" CARGO_VER="$cargo_ver" EXPECTED_BUILD="$expected_build" RELEASE_TAG="$RELEASE_TAG" python3 - <<'PY'
@@ -211,9 +214,9 @@ jobs:
           else:
               assert info["build"].startswith(expected), f"unexpected build: {info}"
           PY
-          # Verify the native loader and non-GUI entry point, without touching any process.
+          # Verify the privileged helper refuses to run without root.
           result=0
-          ./target/release/argus --argus-process-action || result=$?
+          ./target/release/argus-helper || result=$?
           test "$result" = 1
 
       - name: Package RPM

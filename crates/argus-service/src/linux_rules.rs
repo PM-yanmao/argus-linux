@@ -11,6 +11,48 @@ use std::{
 };
 
 type Batch = Vec<(u32, ProcessBirthMs, Arc<str>)>;
+
+/// Applies a rule locally first, and only on `AccessDenied` (while unprivileged)
+/// attempts the Linux D-Bus helper with `interactive = false` so background
+/// rule matching never spawns an authentication dialog.
+fn apply_rule_or_helper(
+    rule: &argus_core::rules::RuleActions,
+    pid: u32,
+    expected: ProcessBirthMs,
+) -> Result<argus_core::rules::RuleOutcome, argus_core::actions::ActionError> {
+    use argus_core::actions::ActionError;
+    use argus_core::rules::RuleOutcome;
+    match argus_core::linux::actions::apply_rule(rule, pid, expected) {
+        Err(ActionError::AccessDenied) if !argus_core::privilege::is_elevated() => {
+            let op = crate::wire::Operation::ApplyRule {
+                pid,
+                create_time: expected,
+                priority: rule.priority,
+                efficiency: rule.efficiency,
+                io_priority: rule.io_priority,
+                memory_priority: rule.memory_priority,
+                cores: rule.cores.clone(),
+            };
+            match crate::linux_helper::route_with_interaction(op, false) {
+                Ok(crate::wire::Routed::Replied(reply)) => match *reply {
+                    crate::wire::Reply::Done => Ok(RuleOutcome::Applied),
+                    crate::wire::Reply::Cores(limits) => {
+                        if rule.kept(Some(&limits)) {
+                            Ok(RuleOutcome::Applied)
+                        } else {
+                            Ok(RuleOutcome::Limited)
+                        }
+                    }
+                    crate::wire::Reply::Error(err) => Err(err),
+                    _ => Err(ActionError::AccessDenied),
+                },
+                _ => Err(ActionError::AccessDenied),
+            }
+        }
+        other => other,
+    }
+}
+
 #[derive(Default)]
 struct State {
     engine: RuleEngine,
@@ -41,7 +83,7 @@ impl RuleRunner {
                         batch
                             .iter()
                             .map(|(pid, time, name)| (*pid, *time, name.as_ref())),
-                        argus_core::linux::actions::apply_rule,
+                        apply_rule_or_helper,
                     );
                 }
             })

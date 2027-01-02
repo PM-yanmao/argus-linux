@@ -3,11 +3,16 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 BIN="$ROOT/target/release/argus"
+HELPER_BIN="$ROOT/target/release/argus-helper"
 DIST="$ROOT/dist"
 STAGE="$ROOT/target/debbuild/argus-taskmanager"
 
 if [[ ! -x "$BIN" ]]; then
     echo "Release binary missing: $BIN" >&2
+    exit 1
+fi
+if [[ ! -x "$HELPER_BIN" ]]; then
+    echo "Release helper binary missing: $HELPER_BIN" >&2
     exit 1
 fi
 
@@ -40,12 +45,20 @@ rm -rf "$STAGE"
 mkdir -p \
     "$STAGE/DEBIAN" \
     "$STAGE/usr/bin" \
+    "$STAGE/usr/lib/argus" \
     "$STAGE/usr/share/applications" \
+    "$STAGE/usr/share/dbus-1/system.d" \
+    "$STAGE/usr/share/dbus-1/system-services" \
     "$STAGE/usr/share/polkit-1/actions" \
     "$STAGE/usr/share/doc/argus-taskmanager" \
     "$DIST"
 
 install -m755 "$BIN" "$STAGE/usr/bin/argus-taskmanager"
+install -m755 "$HELPER_BIN" "$STAGE/usr/lib/argus/argus-helper"
+install -m644 "$ROOT/packaging/linux/dev.argus.taskmanager.Helper1.conf" \
+    "$STAGE/usr/share/dbus-1/system.d/dev.argus.taskmanager.Helper1.conf"
+install -m644 "$ROOT/packaging/linux/dev.argus.taskmanager.Helper1.service" \
+    "$STAGE/usr/share/dbus-1/system-services/dev.argus.taskmanager.Helper1.service"
 install -m644 "$ROOT/packaging/linux/dev.argus.taskmanager.policy" \
     "$STAGE/usr/share/polkit-1/actions/dev.argus.taskmanager.policy"
 install -m644 "$ROOT/LICENSE" "$STAGE/usr/share/doc/argus-taskmanager/copyright"

@@ -314,31 +314,21 @@ fn map_systemctl_error(stderr: &str) -> ActionError {
 }
 
 fn run_systemctl(args: &[&str]) -> Result<(), ActionError> {
-    let output = Command::new("systemctl")
+    let bin = if std::path::Path::new("/usr/bin/systemctl").is_file() {
+        "/usr/bin/systemctl"
+    } else {
+        "systemctl"
+    };
+    let output = Command::new(bin)
         .args(args)
         .output()
         .map_err(|_| ActionError::Failed)?;
     if output.status.success() {
         return Ok(());
     }
-    let err = map_systemctl_error(&String::from_utf8_lossy(&output.stderr));
-    if err == ActionError::AccessDenied && !crate::privilege::is_elevated() {
-        let mut pk_args = Vec::with_capacity(args.len() + 1);
-        pk_args.push("systemctl");
-        pk_args.extend_from_slice(args);
-        if let Ok(pk_out) = Command::new("pkexec").args(&pk_args).output() {
-            if pk_out.status.success() {
-                return Ok(());
-            }
-            if matches!(pk_out.status.code(), Some(126 | 127)) {
-                return Err(ActionError::AccessDenied);
-            }
-            return Err(map_systemctl_error(&String::from_utf8_lossy(
-                &pk_out.stderr,
-            )));
-        }
-    }
-    Err(err)
+    Err(map_systemctl_error(&String::from_utf8_lossy(
+        &output.stderr,
+    )))
 }
 
 pub fn control(name: &str, action: ServiceAction) -> Result<(), ActionError> {

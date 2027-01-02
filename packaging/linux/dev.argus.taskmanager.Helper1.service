@@ -1,0 +1,4 @@
+[D-BUS Service]
+Name=dev.argus.taskmanager.Helper1
+Exec=/usr/lib/argus/argus-helper
+User=root

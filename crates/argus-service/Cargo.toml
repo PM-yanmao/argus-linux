@@ -22,6 +22,11 @@ test = false
 name = "argus-taskmgr-recover"
 test = false
 
+[[bin]]
+name = "argus-helper"
+path = "src/bin/argus-helper.rs"
+test = false
+
 [dependencies]
 argus-core = { path = "../argus-core" }
 serde = { version = "1.0.230", features = ["derive"] }
@@ -31,6 +36,9 @@ sha2 = "0.11.1"
 [target.'cfg(windows)'.dependencies]
 reqwest = { version = "0.13.5", default-features = false, features = ["blocking", "native-tls", "system-proxy"] }
 windows = { workspace = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus = "5"
 
 [build-dependencies]
 serde_json = "1"

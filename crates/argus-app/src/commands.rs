@@ -336,15 +336,37 @@ pub fn privileged<T>(
             guarded(guards, local().map_err(AppActionError::from)),
         );
     }
-    let routed = router.route(&operation).map_err(AppActionError::Routing);
-    let routed = action_result(name, "service routing", routed)?;
-    let (source, with_rights) = match &routed {
-        PrivilegedRoute::Absent => ("local fallback (no service)", false),
-        PrivilegedRoute::Outdated => ("local fallback (incompatible service)", false),
-        PrivilegedRoute::Replied(_) => ("privileged service", true),
-    };
-    let result = settle(routed, replied, local);
-    action_result(name, source, guarded(guards && with_rights, result))
+    #[cfg(target_os = "linux")]
+    {
+        match local() {
+            Ok(value) => return Ok(value),
+            Err(ActionError::AccessDenied) => {}
+            Err(err) => {
+                return action_result(name, "local", Err(AppActionError::Action(err)));
+            }
+        }
+        let routed = router.route(&operation).map_err(AppActionError::Routing);
+        let routed = action_result(name, "service routing", routed)?;
+        let (source, with_rights) = match &routed {
+            PrivilegedRoute::Absent => ("local fallback (no service)", false),
+            PrivilegedRoute::Outdated => ("local fallback (incompatible service)", false),
+            PrivilegedRoute::Replied(_) => ("privileged service", true),
+        };
+        let result = settle(routed, replied, || Err(ActionError::AccessDenied));
+        return action_result(name, source, guarded(guards && with_rights, result));
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let routed = router.route(&operation).map_err(AppActionError::Routing);
+        let routed = action_result(name, "service routing", routed)?;
+        let (source, with_rights) = match &routed {
+            PrivilegedRoute::Absent => ("local fallback (no service)", false),
+            PrivilegedRoute::Outdated => ("local fallback (incompatible service)", false),
+            PrivilegedRoute::Replied(_) => ("privileged service", true),
+        };
+        let result = settle(routed, replied, local);
+        action_result(name, source, guarded(guards && with_rights, result))
+    }
 }
 
 /// Whether a denial of `operation` with administrator rights (elevated, or

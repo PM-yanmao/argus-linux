@@ -4,6 +4,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+#[cfg(test)]
 use std::process::Command;
 use std::time::{Duration, Instant};
 
@@ -129,52 +130,9 @@ fn signal(fd: &OwnedFd, sig: i32) -> Result<(), ActionError> {
     if rc == 0 { Ok(()) } else { Err(last_error()) }
 }
 
-// Repeat all checks after the authorization dialog. Never delegate a bare PID to kill/renice.
-fn elevate(pid: u32, expected: ProcessBirthMs, op: &str, value: i32) -> Result<(), ActionError> {
-    let exe = std::env::current_exe().map_err(|_| ActionError::Failed)?;
-    let status = Command::new("/usr/bin/pkexec")
-        .arg(exe)
-        .args([
-            "--argus-process-action",
-            op,
-            &pid.to_string(),
-            &expected.0.to_string(),
-            &value.to_string(),
-        ])
-        .status()
-        .map_err(|_| ActionError::AccessDenied)?;
-    match status.code() {
-        Some(0) => Ok(()),
-        Some(3) => Err(ActionError::NotFound),
-        _ => Err(ActionError::AccessDenied),
-    }
-}
-
-pub fn run_process_action(args: &[String]) -> Result<(), ActionError> {
-    let [op, pid, expected, value] = args else {
-        return Err(ActionError::Refused);
-    };
-    let pid = pid.parse().map_err(|_| ActionError::Refused)?;
-    let expected = ProcessBirthMs(expected.parse().map_err(|_| ActionError::Refused)?);
-    let value = value.parse::<i32>().map_err(|_| ActionError::Refused)?;
-    let fd = checked_fd(pid, expected)?;
-    match (op.as_str(), value) {
-        ("signal", libc::SIGTERM | libc::SIGKILL | libc::SIGCONT | libc::SIGSTOP) => {
-            signal(&fd, value)
-        }
-        ("nice", -20..=19) => apply_nice(pid, value),
-        _ => Err(ActionError::Refused),
-    }
-}
-
 fn send_signal(pid: u32, expected: ProcessBirthMs, sig: i32) -> Result<OwnedFd, ActionError> {
     let fd = checked_fd(pid, expected)?;
-    match signal(&fd, sig) {
-        Err(ActionError::AccessDenied) if !crate::privilege::is_elevated() => {
-            elevate(pid, expected, "signal", sig)?
-        }
-        other => other?,
-    }
+    signal(&fd, sig)?;
     Ok(fd)
 }
 
@@ -208,7 +166,7 @@ fn apply_nice(pid: u32, nice: i32) -> Result<(), ActionError> {
     }
 }
 
-/// Automatic rules must never invoke the interactive elevation helper.
+/// Applies rule actions with the current process's own permissions.
 pub fn apply_rule(
     rule: &crate::rules::RuleActions,
     pid: u32,
@@ -237,12 +195,7 @@ pub fn apply_rule(
 pub fn set_nice(pid: u32, expected: ProcessBirthMs, nice: i32) -> Result<(), ActionError> {
     let _fd = checked_fd(pid, expected)?;
     let nice = nice.clamp(-20, 19);
-    match apply_nice(pid, nice) {
-        Err(ActionError::AccessDenied) if !crate::privilege::is_elevated() => {
-            elevate(pid, expected, "nice", nice)
-        }
-        other => other,
-    }
+    apply_nice(pid, nice)
 }
 
 pub fn set_affinity(pid: u32, limits: &CoreLimits) -> Result<(), ActionError> {
@@ -441,14 +394,8 @@ mod tests {
             Err(ActionError::NotFound)
         ));
         assert!(verify(pid, ProcessBirthMs(0)).is_err());
-        let stale = [
-            "signal".to_owned(),
-            pid.to_string(),
-            (b.0 + 1).to_string(),
-            libc::SIGTERM.to_string(),
-        ];
         assert!(matches!(
-            run_process_action(&stale),
+            terminate(pid, ProcessBirthMs(b.0 + 1), false),
             Err(ActionError::NotFound)
         ));
         assert_eq!(

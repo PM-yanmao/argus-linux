@@ -69,7 +69,7 @@ pub(crate) fn prepare(exe: &Path) -> io::Result<UnixStream> {
     Ok(main)
 }
 
-fn endpoint(expected: u32) -> io::Result<UnixStream> {
+fn endpoint(expected: u32, allow_root_peer: bool) -> io::Result<UnixStream> {
     let stdin = io::stdin();
     let sock = UnixStream::from(stdin.as_fd().try_clone_to_owned()?);
     let null = File::open("/dev/null")?;
@@ -94,11 +94,220 @@ fn endpoint(expected: u32) -> io::Result<UnixStream> {
             &mut len,
         )
     };
-    if rc != 0 || cred.uid == 0 || cred.uid != expected || !sock.peer_addr()?.is_unnamed() {
+    let peer_ok = (cred.uid != 0 && cred.uid == expected) || (allow_root_peer && cred.uid == 0);
+    if rc != 0 || !peer_ok || !sock.peer_addr()?.is_unnamed() {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
     sock.set_write_timeout(Some(Duration::from_secs(2)))?;
     Ok(sock)
+}
+
+struct PasswdInfo {
+    user: String,
+    home: String,
+    gid: u32,
+}
+
+fn lookup_passwd(uid: u32) -> Option<PasswdInfo> {
+    let mut pwd = std::mem::MaybeUninit::<libc::passwd>::zeroed();
+    let mut buf = vec![0u8; 4096];
+    let mut result: *mut libc::passwd = std::ptr::null_mut();
+    // SAFETY: pointers and buffer length match getpwuid_r requirements.
+    let rc = unsafe {
+        libc::getpwuid_r(
+            uid,
+            pwd.as_mut_ptr(),
+            buf.as_mut_ptr().cast(),
+            buf.len(),
+            &mut result,
+        )
+    };
+    if rc != 0 || result.is_null() {
+        return None;
+    }
+    // SAFETY: getpwuid_r succeeded and initialized `pwd` with NUL-terminated strings in `buf`.
+    let pwd = unsafe { pwd.assume_init() };
+    let user = unsafe { std::ffi::CStr::from_ptr(pwd.pw_name) }
+        .to_string_lossy()
+        .into_owned();
+    let home = unsafe { std::ffi::CStr::from_ptr(pwd.pw_dir) }
+        .to_string_lossy()
+        .into_owned();
+    if user.is_empty() || home.is_empty() {
+        return None;
+    }
+    Some(PasswdInfo {
+        user,
+        home,
+        gid: pwd.pw_gid,
+    })
+}
+
+const BRIDGE_ENV_ALLOWLIST: &[&str] = &[
+    "WAYLAND_DISPLAY",
+    "DISPLAY",
+    "XAUTHORITY",
+    "XDG_RUNTIME_DIR",
+    "DBUS_SESSION_BUS_ADDRESS",
+    "XDG_SESSION_TYPE",
+    "XDG_CURRENT_DESKTOP",
+    "KDE_SESSION_VERSION",
+    "QT_QPA_PLATFORM",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+    "LANG",
+    "LANGUAGE",
+    "LC_ALL",
+    "PATH",
+];
+
+fn read_proc_uid_and_ppid(pid: u32) -> Option<(u32, u32)> {
+    let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+    let mut uid = None;
+    let mut ppid = None;
+    for line in status.lines() {
+        if let Some(rest) = line.strip_prefix("Uid:") {
+            uid = rest.split_whitespace().next().and_then(|v| v.parse().ok());
+        } else if let Some(rest) = line.strip_prefix("PPid:") {
+            ppid = rest.trim().parse().ok();
+        }
+    }
+    Some((uid?, ppid?))
+}
+
+fn ancestor_session_env(target_uid: u32) -> std::collections::HashMap<String, String> {
+    let mut env = std::collections::HashMap::new();
+    let mut pid = unsafe { libc::getppid() as u32 };
+    for _ in 0..8 {
+        if pid <= 1 {
+            break;
+        }
+        let Some((uid, ppid)) = read_proc_uid_and_ppid(pid) else {
+            break;
+        };
+        if uid == target_uid {
+            if let Ok(bytes) = std::fs::read(format!("/proc/{pid}/environ")) {
+                for entry in bytes.split(|&b| b == 0) {
+                    if let Ok(text) = std::str::from_utf8(entry)
+                        && let Some((k, v)) = text.split_once('=')
+                        && !v.is_empty()
+                        && BRIDGE_ENV_ALLOWLIST.contains(&k)
+                    {
+                        env.insert(k.to_owned(), v.to_owned());
+                    }
+                }
+            }
+            break;
+        }
+        pid = ppid;
+    }
+    env
+}
+
+fn build_sudo_bridge_env(uid: u32, passwd: &PasswdInfo) -> Vec<(String, String)> {
+    use std::os::unix::fs::MetadataExt;
+    let mut map = ancestor_session_env(uid);
+    for &key in BRIDGE_ENV_ALLOWLIST {
+        if !map.contains_key(key)
+            && let Ok(val) = std::env::var(key)
+            && !val.is_empty()
+        {
+            map.insert(key.to_owned(), val);
+        }
+    }
+    map.insert("HOME".to_owned(), passwd.home.clone());
+    map.insert("USER".to_owned(), passwd.user.clone());
+    map.insert("LOGNAME".to_owned(), passwd.user.clone());
+
+    let runtime_dir = format!("/run/user/{uid}");
+    if !map.contains_key("XDG_RUNTIME_DIR")
+        && let Ok(meta) = std::fs::metadata(&runtime_dir)
+        && meta.is_dir()
+        && meta.uid() == uid
+    {
+        map.insert("XDG_RUNTIME_DIR".to_owned(), runtime_dir.clone());
+    }
+    if !map.contains_key("DBUS_SESSION_BUS_ADDRESS") {
+        let bus = format!("{runtime_dir}/bus");
+        if Path::new(&bus).exists() {
+            map.insert(
+                "DBUS_SESSION_BUS_ADDRESS".to_owned(),
+                format!("unix:path={bus}"),
+            );
+        }
+    }
+    map.into_iter().collect()
+}
+
+/// Spawns the unprivileged user-session desktop bridge when Argus is launched
+/// directly with `sudo argus`, so the tray, Plasma panel widget, desktop
+/// monitor, notifications, and standard-user task launch stay connected.
+fn spawn_for_sudo() -> io::Result<UnixStream> {
+    use std::os::unix::process::CommandExt;
+
+    if std::env::var_os("GPUI_HEADLESS").is_some()
+        || std::env::args_os().any(|a| a == "--test")
+    {
+        return Err(io::ErrorKind::Unsupported.into());
+    }
+    let uid: u32 = std::env::var("SUDO_UID")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .filter(|&u| u > 0)
+        .ok_or(io::ErrorKind::NotFound)?;
+    let passwd = lookup_passwd(uid).ok_or(io::ErrorKind::NotFound)?;
+    let gid: u32 = std::env::var("SUDO_GID")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .filter(|&g| g > 0)
+        .unwrap_or(passwd.gid);
+    let exe = std::env::current_exe()?;
+    let env_vars = build_sudo_bridge_env(uid, &passwd);
+
+    let (mut main, user) = UnixStream::pair()?;
+    let mut cmd = Command::new(exe);
+    cmd.arg(MODE)
+        .stdin(OwnedFd::from(user))
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .env_clear()
+        .envs(env_vars);
+    if Path::new(&passwd.home).is_dir() {
+        cmd.current_dir(&passwd.home);
+    } else {
+        cmd.current_dir("/");
+    }
+    // SAFETY: pre_exec runs in the forked child before exec and only calls
+    // async-signal-safe libc credential-dropping functions in strict order:
+    // clear supplementary groups while still root, then drop gid, then uid.
+    unsafe {
+        cmd.pre_exec(move || {
+            if libc::setgroups(0, std::ptr::null()) != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            if libc::setgid(gid) != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            if libc::setuid(uid) != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let mut child = cmd.spawn()?;
+    std::thread::Builder::new()
+        .name("bridge-reap".into())
+        .spawn(move || {
+            let _ = child.wait();
+        })?;
+    main.set_read_timeout(Some(Duration::from_secs(5)))?;
+    let mut hello = [0; 4];
+    main.read_exact(&mut hello)?;
+    if hello != *b"ADB1" {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    main.set_write_timeout(Some(Duration::from_secs(2)))?;
+    Ok(main)
 }
 
 pub(crate) fn bootstrap() -> io::Result<bool> {
@@ -113,7 +322,7 @@ pub(crate) fn bootstrap() -> io::Result<bool> {
         {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
-        let mut link = endpoint(unsafe { libc::geteuid() })?;
+        let mut link = endpoint(unsafe { libc::geteuid() }, true)?;
         link.write_all(b"ADB1")?;
         serve(link)?;
         return Ok(true);
@@ -124,12 +333,16 @@ pub(crate) fn bootstrap() -> io::Result<bool> {
             .ok()
             .and_then(|v| v.parse().ok());
         if let Some(uid) = uid
-            && let Ok(sock) = endpoint(uid)
+            && let Ok(sock) = endpoint(uid, false)
         {
             sock.set_read_timeout(Some(Duration::from_secs(3)))?;
             *LINK.lock().unwrap() = Some(sock);
             CONNECTED.store(true, Ordering::Release);
         }
+    } else if elevated && let Ok(sock) = spawn_for_sudo() {
+        sock.set_read_timeout(Some(Duration::from_secs(3)))?;
+        *LINK.lock().unwrap() = Some(sock);
+        CONNECTED.store(true, Ordering::Release);
     }
     Ok(false)
 }
@@ -524,5 +737,15 @@ mod tests {
         buf.clear();
         send(&mut buf, &serde_json::to_vec(&data).unwrap()).unwrap();
         assert!(receive(&mut buf.as_slice()).is_err());
+    }
+    #[test]
+    fn sudo_bridge_env_populates_user_identity() {
+        let uid = unsafe { libc::geteuid() };
+        let passwd = lookup_passwd(uid).expect("current uid must exist in passwd");
+        let env: std::collections::HashMap<_, _> =
+            build_sudo_bridge_env(uid, &passwd).into_iter().collect();
+        assert_eq!(env.get("HOME"), Some(&passwd.home));
+        assert_eq!(env.get("USER"), Some(&passwd.user));
+        assert_eq!(env.get("LOGNAME"), Some(&passwd.user));
     }
 }

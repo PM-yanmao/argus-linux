@@ -6,10 +6,15 @@ TOPDIR="$ROOT/target/rpmbuild"
 SOURCES="$TOPDIR/SOURCES"
 SPEC="$ROOT/packaging/linux/argus.spec"
 BIN="$ROOT/target/release/argus"
+HELPER_BIN="$ROOT/target/release/argus-helper"
 DIST="$ROOT/dist"
 
 if [[ ! -x "$BIN" ]]; then
     echo "Release binary missing: $BIN" >&2
+    exit 1
+fi
+if [[ ! -x "$HELPER_BIN" ]]; then
+    echo "Release helper binary missing: $HELPER_BIN" >&2
     exit 1
 fi
 
@@ -37,7 +42,10 @@ rm -rf "$TOPDIR"
 mkdir -p "$TOPDIR"/{BUILD,BUILDROOT,RPMS,SOURCES,SPECS,SRPMS,tmp} "$DIST"
 
 cp "$BIN" "$SOURCES/argus"
+cp "$HELPER_BIN" "$SOURCES/argus-helper"
 cp "$ROOT/LICENSE" "$SOURCES/LICENSE"
+cp "$ROOT/packaging/linux/dev.argus.taskmanager.Helper1.conf" "$SOURCES/dev.argus.taskmanager.Helper1.conf"
+cp "$ROOT/packaging/linux/dev.argus.taskmanager.Helper1.service" "$SOURCES/dev.argus.taskmanager.Helper1.service"
 cp "$ROOT/packaging/linux/dev.argus.taskmanager.policy" "$SOURCES/dev.argus.taskmanager.policy"
 
 cat > "$SOURCES/dev.argus.taskmanager.desktop" <<'EOF'

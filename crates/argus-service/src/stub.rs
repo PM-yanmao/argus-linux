@@ -1,8 +1,9 @@
-//! Non-Windows stub for `argus-service`.
+//! Non-Windows facade for `argus-service`.
 //!
-//! Preserves the shared pure data types and enums used by `src-gpui/src/frontend/`
-//! while reporting privileged Windows service, driver, IFEO replacement, and
-//! elevation helpers as unavailable.
+//! Shared wire protocol and status types live in `crate::wire`. On Linux,
+//! privileged operations route through the on-demand D-Bus + Polkit helper
+//! (`crate::linux_helper`), while Windows-only features (driver setup, IFEO
+//! task manager replacement, scheduled-task elevation) stay stubbed.
 
 use std::borrow::Cow;
 use std::fmt;
@@ -10,14 +11,11 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-// Windows fixtures and older replies may carry a localized message in place
-// of a tagged error. Keep the same wire compatibility on Linux.
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum WireMessage<T> {
-    Text(String),
-    Structured(T),
-}
+#[cfg(not(target_os = "linux"))]
+use crate::wire::ServiceState;
+use crate::wire::{
+    ManageServiceAction, Operation, Reply, Routed, ServiceIssue, ServiceStatus, WireMessage,
+};
 
 pub const SERVICE_NAME: &str = "ArgusPrivileged";
 
@@ -29,319 +27,43 @@ pub fn run_mode() -> Option<i32> {
     None
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum UnsafeReason {
-    Writable,
-    Owner,
-    ReparsePoint,
-    Permissions,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum Damage {
-    Directory,
-    Owner,
-    Image,
-    OwnerAndImage,
-}
-
-impl Damage {
-    pub fn log(self) -> &'static str {
-        match self {
-            Self::Directory => "service folder missing",
-            Self::Owner => "authorization record missing or unreadable",
-            Self::Image => "registered image missing",
-            Self::OwnerAndImage => "registered image and authorization record missing",
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "camelCase")]
-pub enum ServiceIssue {
-    Busy,
-    UnsafePath {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        reason: Option<UnsafeReason>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        item: Option<bool>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        path: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        code: Option<u32>,
-    },
-    OtherOwner,
-    Incompatible,
-    ClientMismatch,
-    ForeignService,
-    TaskManagerActive,
-    TaskManagerConflict,
-    TaskManagerFollow,
-    AdminOutdated,
-    DamagedOwner,
-    TaskRejected,
-    Canceled,
-    Timeout,
-    StartDenied {
-        path: String,
-    },
-    Damaged {
-        damage: Damage,
-        other_owner: bool,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        code: Option<u32>,
-    },
-    Os {
-        code: u32,
-    },
-    Text {
-        message: String,
-    },
-}
-
-impl ServiceIssue {
-    pub fn diagnostic(&self) -> Cow<'static, str> {
-        match self {
-            Self::Text { message } => Cow::Owned(message.clone()),
-            _ => Cow::Borrowed("privileged service unavailable on this platform"),
-        }
-    }
-}
-
-pub fn issue_for_path(code: u32, _path: Option<String>) -> ServiceIssue {
-    ServiceIssue::Os { code }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum ServiceState {
-    #[default]
-    NotInstalled,
-    Running,
-    Stopped,
-    StartPending,
-    StopPending,
-    Broken,
-    DeletePending,
-    Unavailable,
-}
-
-impl ServiceState {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::NotInstalled => "notInstalled",
-            Self::Running => "running",
-            Self::Stopped => "stopped",
-            Self::StartPending => "startPending",
-            Self::StopPending => "stopPending",
-            Self::Broken => "broken",
-            Self::DeletePending => "deletePending",
-            Self::Unavailable => "unavailable",
-        }
-    }
-}
-
-impl fmt::Display for ServiceState {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum RepairAction {
-    Update,
-    Repair,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct ServiceStatus {
-    pub state: ServiceState,
-    pub authorized: bool,
-    pub version: Option<String>,
-    #[serde(deserialize_with = "read_service_issue")]
-    pub error: Option<ServiceIssue>,
-    pub incompatible: bool,
-    pub damage: Option<Damage>,
-    pub repair: Option<RepairAction>,
-}
-
-fn read_service_issue<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<ServiceIssue>, D::Error> {
-    Ok(Option::<WireMessage<ServiceIssue>>::deserialize(d)?.map(|v| match v {
-        WireMessage::Text(message) => ServiceIssue::Text { message },
-        WireMessage::Structured(value) => value,
-    }))
-}
-
-impl ServiceStatus {
-    pub fn other_owner(&self) -> bool {
-        false
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum ManageServiceAction {
-    Install,
-    Update,
-    Start,
-    Uninstall,
-    Repair,
-}
-
-impl ManageServiceAction {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Install => "install",
-            Self::Update => "update",
-            Self::Start => "start",
-            Self::Uninstall => "uninstall",
-            Self::Repair => "repair",
-        }
-    }
-
-    pub fn parse(action: &str) -> Option<Self> {
-        match action {
-            "install" => Some(Self::Install),
-            "update" => Some(Self::Update),
-            "start" => Some(Self::Start),
-            "uninstall" => Some(Self::Uninstall),
-            "repair" => Some(Self::Repair),
-            _ => None,
-        }
-    }
-}
-
 pub fn status() -> Result<ServiceStatus, ServiceIssue> {
-    Ok(ServiceStatus {
-        state: ServiceState::Unavailable,
-        ..Default::default()
-    })
+    #[cfg(target_os = "linux")]
+    {
+        Ok(crate::linux_helper::status())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Ok(ServiceStatus {
+            state: ServiceState::Unavailable,
+            ..Default::default()
+        })
+    }
 }
 
 pub fn manage(_action: ManageServiceAction) -> Result<ServiceStatus, ServiceIssue> {
     Err(ServiceIssue::Text {
-        message: "privileged service is not supported on Linux".into(),
+        message: "privileged service is managed by the system package on Linux".into(),
     })
 }
 
-pub fn status_issue(status: &ServiceStatus) -> Option<Cow<'static, str>> {
-    status.error.as_ref().map(|issue| issue.diagnostic())
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct ServiceDiagnostics {}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct NetworkFrame {}
-
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(tag = "op", rename_all = "camelCase")]
-pub enum Operation {
-    Ping,
-    RestoreTaskManager,
-    NetworkSnapshot,
-    SensorSnapshot {},
-    DiskDetails { index: u32 },
-    SmuTableSample {},
-    FindHandles { paths: Vec<String> },
-    Terminate {
-        pid: u32,
-        create_time: argus_core::ProcessBirthMs,
-    },
-    Priority {
-        pid: u32,
-        create_time: argus_core::ProcessBirthMs,
-        priority: argus_core::actions::Priority,
-    },
-    Efficiency {
-        pid: u32,
-        create_time: argus_core::ProcessBirthMs,
-        on: bool,
-    },
-    IoPriority {
-        pid: u32,
-        create_time: argus_core::ProcessBirthMs,
-        priority: argus_core::actions::IoPriority,
-    },
-    MemoryPriority {
-        pid: u32,
-        create_time: argus_core::ProcessBirthMs,
-        priority: argus_core::actions::MemoryPriority,
-    },
-    Cores {
-        pid: u32,
-        create_time: argus_core::ProcessBirthMs,
-        change: argus_core::actions::CoreChange,
-    },
-    Suspend {
-        pid: u32,
-        create_time: argus_core::ProcessBirthMs,
-        suspend: bool,
-    },
-    ControlService {
-        name: String,
-        action: argus_core::services::ServiceAction,
-    },
-    ServiceStartType {
-        name: String,
-        start_type: argus_core::services::StartType,
-    },
-    DeleteService {
-        name: String,
-    },
-    ServiceStartTypeRegistry {
-        name: String,
-        start_type: argus_core::services::StartType,
-    },
-    CloseConnection {
-        local_address: String,
-        local_port: u16,
-        remote_address: String,
-        remote_port: u16,
-    },
-}
-
-impl Operation {
-    pub fn validate(&self) -> Result<(), argus_core::actions::ActionError> {
-        Ok(())
+pub fn route(operation: Operation) -> Result<Routed, ServiceIssue> {
+    #[cfg(target_os = "linux")]
+    {
+        crate::linux_helper::route(operation)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = operation;
+        Ok(Routed::Absent)
     }
 }
 
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(tag = "kind", content = "value", rename_all = "camelCase")]
-pub enum Reply {
-    Done,
-    Pong {
-        version: String,
-        protocol: u32,
-        diagnostics: Option<ServiceDiagnostics>,
-        sensor_driver_version: Option<u32>,
-    },
-    Error(argus_core::actions::ActionError),
-    Priority(argus_core::actions::Priority),
-    Cores(argus_core::actions::CoreLimits),
-    Handles(argus_core::handles::HandleReport),
-    DiskDetails(Box<argus_core::hardware::disk_details::DiskDetails>),
-    SmuTable(Box<argus_core::hardware::SmuTableSample>),
-}
-
-pub enum Routed {
-    Absent,
-    Outdated,
-    Replied(Box<Reply>),
-}
-
-pub fn route(_operation: Operation) -> Result<Routed, ServiceIssue> {
-    Ok(Routed::Absent)
-}
-
-pub fn request(_operation: Operation) -> Result<Option<Reply>, ServiceIssue> {
-    Ok(None)
+pub fn request(operation: Operation) -> Result<Option<Reply>, ServiceIssue> {
+    match route(operation)? {
+        Routed::Replied(reply) => Ok(Some(*reply)),
+        Routed::Absent | Routed::Outdated => Ok(None),
+    }
 }
 
 pub fn find_handle_lockers(_paths: Vec<String>) -> argus_core::handles::HandleReport {
@@ -349,6 +71,12 @@ pub fn find_handle_lockers(_paths: Vec<String>) -> argus_core::handles::HandleRe
 }
 
 pub fn disk_details(index: u32) -> argus_core::hardware::disk_details::DiskDetails {
+    #[cfg(target_os = "linux")]
+    {
+        if let Some(details) = crate::linux_helper::disk_details(index) {
+            return details;
+        }
+    }
     argus_core::hardware::disk_details::DiskDetails {
         index,
         ..Default::default()

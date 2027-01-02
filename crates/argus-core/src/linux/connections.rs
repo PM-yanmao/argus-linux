@@ -181,21 +181,14 @@ pub fn close_tcp(local: &str, lp: u16, remote: &str, rp: u16) -> Result<(), Acti
         1 => (),
         _ => return Err(ActionError::Refused),
     }
+    if !super::privilege::is_elevated() {
+        return Err(ActionError::AccessDenied);
+    }
     let ss = ss_path()?;
-    let mut cmd = if super::privilege::is_elevated() {
-        Command::new(ss)
-    } else {
-        let mut cmd = Command::new("/usr/bin/pkexec");
-        cmd.arg(ss);
-        cmd
-    };
-    let result = cmd
+    let result = Command::new(ss)
         .args(["-KHnt4", "state", "established", &filter])
         .output()
         .map_err(|_| ActionError::UnsupportedPlatform)?;
-    if matches!(result.status.code(), Some(126 | 127)) {
-        return Err(ActionError::AccessDenied);
-    }
     if !result.status.success()
         || !result.stderr.is_empty()
         || result.stdout.is_empty()

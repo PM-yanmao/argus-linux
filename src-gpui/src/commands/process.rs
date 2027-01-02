@@ -172,7 +172,15 @@ pub fn process_details(pid: u32, create_time: Option<i64>, path: Option<String>)
 pub fn disk_details(index: u32) -> argus_core::hardware::disk_details::DiskDetails {
     #[cfg(target_os = "linux")]
     {
-        return argus_core::linux::hardware::disk_details(index);
+        let local = argus_core::linux::hardware::disk_details(index);
+        if !argus_core::privilege::is_elevated()
+            && local.smart_health.is_none()
+            && local.nvme_health.is_none()
+            && let Some(privileged) = argus_service::linux_helper::disk_details(index)
+        {
+            return privileged;
+        }
+        return local;
     }
     #[cfg(not(target_os = "linux"))]
     crate::disk_reads::read(index, || argus_service::disk_details(index))
