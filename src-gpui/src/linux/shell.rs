@@ -115,6 +115,7 @@ pub(crate) mod desk {
             && let Ok((c, _)) = x11rb::connect(None)
         {
             *LAST_HWND.lock().unwrap() = Some(_hwnd.0);
+            let _ = crate::activation::hide_widget_from_taskbar(_hwnd.0);
             use x11rb::protocol::xproto::{ConfigureWindowAux, ConnectionExt};
             if let Ok(cookie) = c.configure_window(w, &ConfigureWindowAux::new().x(_x).y(_y)) {
                 let _ = cookie.check();
@@ -319,7 +320,9 @@ pub(crate) fn animations_enabled() -> bool {
     crate::platform::system_motion()
 }
 
-pub(crate) fn apply_theme(_host: &Host, _theme: Theme) {}
+pub(crate) fn apply_theme(host: &Host, theme: Theme) {
+    host.emit(HostEvent::ThemeChanged { dark: dark(theme) });
+}
 
 pub(crate) fn apply_language(host: &Host) {
     tray::refresh_language();

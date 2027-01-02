@@ -1357,6 +1357,9 @@ fn parse_uevent(path: &Path) -> HashMap<String, String> {
     map
 }
 
+#[path = "external_gpu.rs"]
+mod external_gpu;
+
 fn parse_pcie_gen(speed: &str) -> Option<u32> {
     let s = speed.trim();
     if s.starts_with("2.5") {
@@ -1940,7 +1943,8 @@ fn sample_gpus(
                 return stats;
             }
             let mut details = GpuDetails::default();
-            let mut has_details = false;
+            details.external_link = external_gpu::link(&card.dev_path);
+            let mut has_details = details.external_link.is_some();
 
             let mut loads = card
                 .pci_slot

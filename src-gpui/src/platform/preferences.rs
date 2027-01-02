@@ -7,6 +7,7 @@ use std::{
 
 #[derive(Clone, Copy)]
 struct Settings {
+    dark: Option<bool>,
     motion: bool,
     double_click_time: Duration,
     double_click_distance: (i32, i32),
@@ -92,7 +93,20 @@ fn read_gtk(path: &Path, out: &mut Parsed) {
     });
 }
 
+fn background_dark(rgb: &str) -> Option<bool> {
+    let mut channels = rgb
+        .split(',')
+        .map(|s| s.trim().parse::<u8>().ok().map(u32::from));
+    let (r, g, b) = (channels.next()??, channels.next()??, channels.next()??);
+    Some(299 * r + 587 * g + 114 * b < 128000)
+}
+
+pub(crate) fn window_dark() -> Option<bool> {
+    cached().dark
+}
+
 fn load() -> Settings {
+    let mut dark = None;
     let mut p = Parsed::default();
     if let Some(dir) = config_dir() {
         let is_kde = env::var("XDG_CURRENT_DESKTOP")
@@ -103,6 +117,11 @@ fn load() -> Settings {
             dir.join("gtk-3.0/settings.ini"),
         );
         if is_kde {
+            parse_ini(&dir.join("kdeglobals"), "Colors:Window", |key, value| {
+                if key == "BackgroundNormal" {
+                    dark = background_dark(value);
+                }
+            });
             read_kde(&dir, &mut p);
             read_gtk(&g4, &mut p);
             read_gtk(&g3, &mut p);
@@ -113,6 +132,7 @@ fn load() -> Settings {
         }
     }
     Settings {
+        dark,
         motion: p.motion.unwrap_or(true),
         double_click_time: p.time.unwrap_or(Duration::from_millis(400)),
         double_click_distance: p.dist.unwrap_or((4, 4)),
@@ -139,4 +159,11 @@ pub(crate) fn double_click_time() -> std::time::Duration {
 }
 pub(crate) fn double_click_distance() -> (i32, i32) {
     cached().double_click_distance
+}
+
+#[test]
+fn kde_window_background() {
+    assert_eq!(background_dark("255,255,255"), Some(false));
+    assert_eq!(background_dark("36, 36, 36"), Some(true));
+    assert_eq!(background_dark("255,invalid"), None);
 }

@@ -92,24 +92,32 @@ pub(crate) fn attach_window(host: &Host, options: &Options, _window: &mut Window
 
 pub(crate) fn keep_on_top(host: &Host, on: bool) {
     if host.hwnd() == Some(-1) {
-        use std::sync::atomic::{AtomicU64,Ordering};
-        static REQUEST:AtomicU64=AtomicU64::new(0);
-        static SERIAL:std::sync::Mutex<()>=std::sync::Mutex::new(());
-        let id=REQUEST.fetch_add(1,Ordering::SeqCst)+1;
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static REQUEST: AtomicU64 = AtomicU64::new(0);
+        static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let id = REQUEST.fetch_add(1, Ordering::SeqCst) + 1;
         // A newly constructed surface may not be mapped until after the first frame.
-        let _=std::thread::Builder::new().name("plasma-top".into()).spawn(move || {
-            for attempt in 0..12 {
-                if attempt>0 {std::thread::sleep(std::time::Duration::from_millis(100));}
-                let Ok(_guard)=SERIAL.lock() else{return};
-                if REQUEST.load(Ordering::SeqCst)!=id{return}
-                match crate::activation::keep_on_top(-1,on){
-                    Err(e) if e.kind()==std::io::ErrorKind::NotFound && attempt<11=>continue,
-                    Err(e)=>argus_core::diagnostics::warn("plasma keep above", e.kind()),
-                    Ok(())=>(),
+        let _ = std::thread::Builder::new()
+            .name("plasma-top".into())
+            .spawn(move || {
+                for attempt in 0..12 {
+                    if attempt > 0 {
+                        std::thread::sleep(std::time::Duration::from_millis(100));
+                    }
+                    let Ok(_guard) = SERIAL.lock() else { return };
+                    if REQUEST.load(Ordering::SeqCst) != id {
+                        return;
+                    }
+                    match crate::activation::keep_on_top(-1, on) {
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound && attempt < 11 => {
+                            continue;
+                        }
+                        Err(e) => argus_core::diagnostics::warn("plasma keep above", e.kind()),
+                        Ok(()) => (),
+                    }
+                    return;
                 }
-                return
-            }
-        });
+            });
         return;
     }
     if let Some(hwnd) = host.hwnd()
@@ -139,13 +147,20 @@ fn detect_system_dark() -> bool {
     if let Ok(theme) = std::env::var("GTK_THEME") {
         return theme.to_ascii_lowercase().contains("dark");
     }
-    if let Ok(colorfgbg) = std::env::var("COLORFGBG")
-        && let Some((_, bg)) = colorfgbg.rsplit_once(';')
-        && let Ok(n) = bg.parse::<u32>()
-    {
-        return n < 8;
-    }
-    true
+    preferences::window_dark()
+        .unwrap_or_else(|| PORTAL_DARK.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+static PORTAL_DARK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn update_appearance(appearance: gpui_kit::WindowAppearance) {
+    PORTAL_DARK.store(
+        matches!(
+            appearance,
+            gpui_kit::WindowAppearance::Dark | gpui_kit::WindowAppearance::VibrantDark
+        ),
+        std::sync::atomic::Ordering::Relaxed,
+    );
 }
 
 #[path = "preferences.rs"]

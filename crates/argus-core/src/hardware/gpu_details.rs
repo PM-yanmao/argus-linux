@@ -17,6 +17,9 @@ pub struct GpuDetails {
     pub read_gbps: Option<f32>,
     pub write_gbps: Option<f32>,
     pub policy: Option<GpuPolicy>,
+    /// External transport and negotiated per-direction rates (GPU TX, RX), in Gb/s.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub external_link: Option<(String, f32, f32)>,
     pub generation: Option<u32>,
     pub lanes: Option<u32>,
     /// Driver-reported KB/s in a short observation window, from the GPU.

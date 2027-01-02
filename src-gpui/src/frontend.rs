@@ -935,6 +935,8 @@ impl Desktop {
         })
         .detach();
         cx.spawn_in(window, async move |this, cx| {
+            #[cfg(target_os = "linux")]
+            let mut last_system_dark = None;
             let mut last_memory = None;
             loop {
                 smol::Timer::after(Duration::from_millis(250)).await;
@@ -943,6 +945,18 @@ impl Desktop {
                         if this.host.exit_code().is_some() {
                             this.quit_when_settled(cx);
                             return;
+                        }
+                        #[cfg(target_os = "linux")]
+                        {
+                            crate::platform::update_appearance(cx.window_appearance());
+                            let system = crate::settings::Theme::System;
+                            let dark = crate::platform::is_dark(system);
+                            if last_system_dark.replace(dark) != Some(dark)
+                                && dark != this.nav.palette.dark
+                                && this.host.settings().get().theme == system
+                            {
+                                this.set_theme(dark, window, cx);
+                            }
                         }
                         this.tick_ui(window, cx);
                         if this.host.get_window("main").is_some_and(|w| {
@@ -1145,6 +1159,8 @@ fn open_main(
         appearance::apply_font_families(&prefs);
         appearance::apply_scale(appearance::SCALE.load(&prefs), window, cx);
         units::ByteUnit::load(&prefs).apply();
+        #[cfg(target_os = "linux")]
+        crate::platform::update_appearance(cx.window_appearance());
         let saved = host.settings().get();
         theme::apply(
             if crate::platform::is_dark(saved.theme) {

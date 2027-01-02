@@ -506,18 +506,38 @@ pub(in crate::frontend) struct DeskMonitor {
     dragging: Option<Point<Pixels>>,
 }
 
+// GPUI's client-side shadow occupies space inside the Linux surface.
+#[cfg(target_os = "linux")]
+fn desk_surface_size(window: &Window, width: f32, height: f32) -> Size<Pixels> {
+    let frame = match window.window_decorations() {
+        gpui_kit::Decorations::Client { .. } => window.client_inset().unwrap_or_default() * 2.,
+        _ => px(0.),
+    };
+    size(px(width.ceil()) + frame, px(height.ceil()) + frame)
+}
+
 /// Whether the window no longer has the size it was given as `placed`, as a
 /// change of the display's resolution or scale can leave it: the content
 /// would stay cut off until its own size changes.
 fn lost_size(
-    window: crate::shell::WindowHandle,
+    _surface: &Window,
+    _hwnd: crate::shell::WindowHandle,
     placed: Option<(f32, f32, f32)>,
     refitted: Option<Instant>,
 ) -> bool {
-    placed.is_some_and(|(width, height, at)| {
+    placed.is_some_and(|(width, height, _at)| {
+        #[cfg(target_os = "linux")]
+        {
+            let actual = _surface.viewport_size();
+            let wanted = desk_surface_size(_surface, width, height);
+            let mismatch = (f32::from(actual.width - wanted.width)).abs() > 1.
+                || (f32::from(actual.height - wanted.height)).abs() > 1.;
+            return mismatch && refitted.is_none_or(|last| last.elapsed() >= Duration::from_secs(1));
+        }
+        #[cfg(not(target_os = "linux"))]
         crate::shell::desk::lost_size(
-            crate::shell::desk::client(window),
-            crate::shell::desk::client_size(width, height, at),
+            crate::shell::desk::client(_hwnd),
+            crate::shell::desk::client_size(width, height, _at),
             refitted.map(|last| last.elapsed()),
         )
     })
@@ -751,7 +771,7 @@ impl DeskMonitor {
         };
         crate::shell::desk::show(self.hwnd, &self.settings, x, y, wide, tall);
         #[cfg(target_os="linux")]
-        window.resize(size(px(width),px(height)));
+        window.resize(desk_surface_size(window, width, height));
         self.placed = Some((width, height, scale));
         self.stretched();
         crate::shell::set_desktop_monitor_shown(true);
@@ -772,7 +792,7 @@ impl DeskMonitor {
                 || state::measurement_changed(px(placed_height), px(height), scale)
                 || (at - scale).abs() > 0.001
         });
-        let lost = !changed && lost_size(self.hwnd, self.placed, self.refitted);
+        let lost = !changed && lost_size(window, self.hwnd, self.placed, self.refitted);
         if lost {
             self.refitted = Some(Instant::now());
         }
@@ -996,7 +1016,7 @@ impl Render for DeskMonitor {
                                 if resized {
                                     measured.set(size);
                                 }
-                                if resized || moved || lost_size(hwnd, placed, refitted) {
+                                if resized || moved || lost_size(window, hwnd, placed, refitted) {
                                     let owner = owner.clone();
                                     window.defer(cx, move |window, cx| {
                                         let _ =

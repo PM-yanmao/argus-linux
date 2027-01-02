@@ -3,10 +3,28 @@
 pub(crate) fn install(_hwnd: isize) {}
 pub(crate) fn focus(_hwnd: isize) {}
 pub(crate) fn keep_on_top(hwnd: isize, on: bool) -> Result<(), std::io::Error> {
-    use std::io::Error;
     if hwnd == -1 {
         return argus_core::linux::windows::plasma_top(on);
     }
+    set_x11_state(hwnd, on, b"_NET_WM_STATE_ABOVE", None)
+}
+
+pub(crate) fn hide_widget_from_taskbar(hwnd: isize) -> std::io::Result<()> {
+    set_x11_state(
+        hwnd,
+        true,
+        b"_NET_WM_STATE_SKIP_TASKBAR",
+        Some(b"_NET_WM_STATE_SKIP_PAGER"),
+    )
+}
+
+fn set_x11_state(
+    hwnd: isize,
+    on: bool,
+    state: &[u8],
+    second: Option<&[u8]>,
+) -> std::io::Result<()> {
+    use std::io::Error;
     use x11rb::{
         connection::Connection,
         protocol::xproto::{ClientMessageEvent, ConnectionExt, EventMask},
@@ -25,7 +43,13 @@ pub(crate) fn keep_on_top(hwnd: isize, on: bool) -> Result<(), std::io::Error> {
         32,
         window,
         atom(b"_NET_WM_STATE")?,
-        [u32::from(on), atom(b"_NET_WM_STATE_ABOVE")?, 0, 1, 0],
+        [
+            u32::from(on),
+            atom(state)?,
+            second.map(atom).transpose()?.unwrap_or(0),
+            1,
+            0,
+        ],
     );
     conn.send_event(
         false,
