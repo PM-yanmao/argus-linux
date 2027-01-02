@@ -258,7 +258,7 @@ fn normalize_exec_basename(exec: &str) -> Option<String> {
         }
         if base == "flatpak" {
             // e.g. `flatpak run --branch=... com.app.Id`
-            while let Some(next) = tokens.next() {
+            for next in tokens.by_ref() {
                 if next == "run" || next.starts_with('-') {
                     continue;
                 }

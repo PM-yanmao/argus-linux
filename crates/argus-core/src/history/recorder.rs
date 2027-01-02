@@ -998,6 +998,8 @@ fn clock_ms(id: libc::clockid_t) -> Option<i64> {
     if unsafe { libc::clock_gettime(id, &mut ts) } != 0 {
         return None;
     }
+    // `tv_sec`/`tv_nsec` are not `i64` on all 32-bit Unix targets.
+    #[allow(clippy::unnecessary_cast)]
     Some(ts.tv_sec as i64 * 1000 + ts.tv_nsec as i64 / 1_000_000)
 }
 

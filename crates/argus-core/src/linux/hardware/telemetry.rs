@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 
 type Values = BTreeMap<String, f64>;
 type Topology = HashMap<(u32, u32), (u32, u8)>;
+type TelemetrySample = (Vec<(String, Values)>, Vec<Option<[u64; 3]>>);
 
 #[derive(Default)]
 struct Delta(Option<u64>);
@@ -430,7 +431,7 @@ impl Tracker {
         now: Instant,
         cores: &mut [CpuCoreSensors],
         metrics: &mut Vec<CpuMetric>,
-    ) -> (Vec<(String, Values)>, Vec<Option<[u64; 3]>>) {
+    ) -> TelemetrySample {
         let dt = self
             .last
             .replace(now)

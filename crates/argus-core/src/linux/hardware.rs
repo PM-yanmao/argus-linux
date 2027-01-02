@@ -309,7 +309,7 @@ pub fn parse_udev_dmi_memory(text: &str, info: &mut MemoryInfo) {
                 if let Ok(v) = s.parse::<f64>() {
                     if v > 0.0 && v < 10.0 {
                         Some((v * 1000.0).round() as u16)
-                    } else if v >= 100.0 && v < 10_000.0 {
+                    } else if (100.0..10_000.0).contains(&v) {
                         Some(v.round() as u16)
                     } else {
                         None
@@ -942,7 +942,7 @@ fn read_cpu_info() -> CpuDiscovery {
 
 fn parse_brand_base_mhz(name: &str) -> Option<u32> {
     let (_, after_at) = name.rsplit_once('@')?;
-    let mut parts = after_at.trim().split_whitespace();
+    let mut parts = after_at.split_whitespace();
     let token = parts.next()?;
     let lower = token.to_ascii_lowercase();
     if let Some(ghz) = lower.strip_suffix("ghz") {
@@ -1002,7 +1002,7 @@ fn sample_cpu_idle(
     }
     let mut out = Vec::with_capacity(cur.len());
     let mut any = false;
-    for (p, c) in old.into_iter().zip(cur.into_iter()) {
+    for (p, c) in old.into_iter().zip(cur) {
         if let (Some(pv), Some(cv)) = (p, c) {
             let pct = |i: usize| -> Option<f32> {
                 if cv[i] < pv[i] {
@@ -1081,7 +1081,7 @@ fn parse_i2c_address(dir: &Path) -> Option<u8> {
     u8::from_str_radix(hex, 16).ok()
 }
 
-fn discover_hwmon() -> (
+type HwmonDiscovery = (
     Option<PathBuf>,
     Option<PathBuf>,
     Vec<CoreTempNode>,
@@ -1091,7 +1091,9 @@ fn discover_hwmon() -> (
     bool,
     Option<PathBuf>,
     Option<PathBuf>,
-) {
+);
+
+fn discover_hwmon() -> HwmonDiscovery {
     let mut cpu_temp: Option<(u8, PathBuf, Option<PathBuf>)> = None;
     let mut core_temps = Vec::new();
     let mut ccd_temps = Vec::new();
@@ -1273,13 +1275,15 @@ fn discover_hwmon() -> (
     )
 }
 
-fn discover_rapl() -> (
+type RaplDiscovery = (
     Option<RaplDomain>,
     Option<RaplDomain>,
     Option<RaplDomain>,
     Option<RaplDomain>,
     Option<RaplDomain>,
-) {
+);
+
+fn discover_rapl() -> RaplDiscovery {
     let base = Path::new("/sys/class/powercap");
     let Ok(entries) = fs::read_dir(base) else {
         return (None, None, None, None, None);
@@ -1942,8 +1946,10 @@ fn sample_gpus(
                 stats.low_power = true;
                 return stats;
             }
-            let mut details = GpuDetails::default();
-            details.external_link = external_gpu::link(&card.dev_path);
+            let mut details = GpuDetails {
+                external_link: external_gpu::link(&card.dev_path),
+                ..Default::default()
+            };
             let mut has_details = details.external_link.is_some();
 
             let mut loads = card
@@ -3300,8 +3306,6 @@ pub(crate) fn sample_batteries_in(root: &Path) -> Vec<BatteryStats> {
         let plugged_in =
             if status.eq_ignore_ascii_case("Charging") || status.eq_ignore_ascii_case("Full") {
                 true
-            } else if status.eq_ignore_ascii_case("Discharging") {
-                external_online.unwrap_or(false)
             } else {
                 external_online.unwrap_or(false)
             };

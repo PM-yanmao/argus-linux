@@ -327,12 +327,10 @@ pub(crate) fn query_gpus() -> Option<Vec<NvmlGpuRow>> {
         }
         if let Some(f) = lib.get_temp_threshold {
             let mut t = 0u32;
-            if unsafe { f(dev, NVML_TEMPERATURE_THRESHOLD_SLOWDOWN, &mut t) } == NVML_SUCCESS
-                && t > 0
-            {
-                row.temp_max = Some(t as f32);
-            } else if unsafe { f(dev, NVML_TEMPERATURE_THRESHOLD_GPU_MAX, &mut t) } == NVML_SUCCESS
-                && t > 0
+            if (unsafe { f(dev, NVML_TEMPERATURE_THRESHOLD_SLOWDOWN, &mut t) } == NVML_SUCCESS
+                && t > 0)
+                || (unsafe { f(dev, NVML_TEMPERATURE_THRESHOLD_GPU_MAX, &mut t) } == NVML_SUCCESS
+                    && t > 0)
             {
                 row.temp_max = Some(t as f32);
             }

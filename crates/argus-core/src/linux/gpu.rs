@@ -87,7 +87,7 @@ pub fn parse_nvidia_pmon(text: &str) -> Vec<NvidiaPmonRow> {
         }
         if let Some(header) = trimmed.strip_prefix('#') {
             let names: Vec<&str> = header.split_whitespace().collect();
-            if names.iter().any(|&n| n == "pid") && names.iter().any(|&n| n == "fb") {
+            if names.contains(&"pid") && names.contains(&"fb") {
                 for (i, &name) in names.iter().enumerate() {
                     match name {
                         "gpu" => col_gpu = i,
@@ -492,11 +492,12 @@ fn drm_snapshot() -> Arc<SnapshotDrm> {
 }
 
 pub(super) type Devices = HashMap<(String, String), Counters>;
+pub(super) type DeviceSample = (HashMap<String, (u64, u64)>, HashMap<String, [f32; 5]>);
 pub(super) fn sample_devices(
     slots: &HashSet<String>,
     prev: &mut Devices,
     prev_at: &mut Option<Instant>,
-) -> Option<(HashMap<String, (u64, u64)>, HashMap<String, [f32; 5]>)> {
+) -> Option<DeviceSample> {
     let mut mem = HashMap::new();
     let mut rates = HashMap::new();
     let mut next = Devices::new();
