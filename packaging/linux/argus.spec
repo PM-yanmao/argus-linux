@@ -2,7 +2,7 @@
 
 Name:           argus-taskmanager
 Version:        0.10.1
-Release:        15%{?dist}
+Release:        16%{?dist}
 Summary:        Native system monitor and task manager
 License:        AGPL-3.0-or-later
 URL:            https://github.com/PM-yanmao/argus-linux
@@ -65,6 +65,11 @@ fi
 %{_datadir}/icons/hicolor/256x256/apps/dev.argus.taskmanager.png
 
 %changelog
+* Sat Jan 02 2027 PM-yanmao <48381226+PM-yanmao@users.noreply.github.com> - 0.10.1-16
+- Split privileged access into read-only `argus-telemetry.service` and one-shot `pkexec` `argus-action`.
+- Fix bottom status bar overlap, showing the root badge only on direct `sudo` launches.
+- Collapse Linux CPU counter tables behind a disclosure card and refresh README/README.en.md.
+
 * Sat Jan 02 2027 PM-yanmao <48381226+PM-yanmao@users.noreply.github.com> - 0.10.1-15
 - Replace scattered pkexec calls with an on-demand System D-Bus + Polkit helper (`argus-helper`).
 - Keep `sudo argus` as a hidden usage with automatic unprivileged user-session desktop bridge.

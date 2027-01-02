@@ -267,6 +267,15 @@ jobs:
           Choose amd64/x86_64 for Intel and AMD PCs, or arm64/aarch64 for 64-bit ARM Linux.
           ARM64 packages are built and tested on native CI runners. Physical ARM desktop and GPU testing is pending.
 
+          ### v0.10.1-linux.16
+
+          - **读写分离的权限架构**：拆分为默认关闭的只读硬件采集服务 `argus-telemetry.service`（单向只读 System D-Bus：磁盘 SMART/NVMe、DMI、RAPL、SPD5118）与单次 `pkexec` 执行即退出的 `argus-action`（进程控制与 CPU 亲和性、systemd 服务控制、断开 TCP、显式跨用户句柄与文件占用查询）。
+          - **授权策略可配置**：`argus-action` 默认 `auth_admin`（每次确认），可在「设置 → 权限」切换为会话内记住（`auth_admin_keep`）；以 root 启动其他程序独立走 `pkexec --user root`。
+          - **界面与状态栏修复**：修复底部状态栏文字重叠，普通用户下隐藏徽章，直接 `sudo argus-taskmanager` 启动时保留 root 徽章并同步托盘与小组件；Linux CPU 计数器表格默认折叠收起。
+          - **文档翻新**：精简重写 `README.md`，新增独立英文版 `README.en.md`。
+
+          Splits privileged access into two minimal components: the default-disabled read-only **`argus-telemetry.service`** (disk SMART/NVMe, DMI, RAPL, SPD5118 over System D-Bus) and the one-shot **`argus-action`** helper via `pkexec` (process actions including CPU affinity, service control, TCP close, and explicit cross-user inspection/file-lock queries; `auth_admin` by default with an optional `auth_admin_keep` toggle in **Settings → Permissions**). Also fixes the bottom status bar overlap (showing the root badge only on direct `sudo argus-taskmanager` launches), collapses Linux CPU counter tables behind a disclosure card, refreshes `README.md`, and adds a standalone `README.en.md`.
+
           ### v0.10.1-linux.15 · 预发布版 / Pre-release
 
           - **按需特权助手（D-Bus + Polkit）**：移除 `argus-core` 中分散的 `pkexec` 调用及以 root 运行整个界面的旧策略，改为独立的 `/usr/lib/argus/argus-helper`（`dev.argus.taskmanager.Helper1`）。空闲 60 秒自动退出，按操作细分 Polkit 授权（进程管理、系统服务控制、断开 TCP、读取磁盘健康信息为 `auth_admin_keep`，删除自定义服务为 `auth_admin`）。
@@ -358,7 +367,7 @@ jobs:
             flags=()
             if [ "$TAG" = "v0.10.1-linux.12" ] || [ "$TAG" = "v0.10.1-linux.14" ] || [ "$TAG" = "v0.10.1-linux.15" ]; then
               flags+=(--prerelease)
-            elif [ "$TAG" = "v0.10.1-linux.13" ]; then
+            elif [ "$TAG" = "v0.10.1-linux.13" ] || [ "$TAG" = "v0.10.1-linux.16" ]; then
               flags+=(--latest)
             fi
             gh release create "$TAG" "${flags[@]}" release-assets/* \
