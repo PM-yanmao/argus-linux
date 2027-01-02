@@ -217,13 +217,21 @@ jobs:
           else:
               assert info["build"].startswith(expected), f"unexpected build: {info}"
           PY
-          # Verify both privileged binaries refuse to run without root.
-          result=0
-          ./target/release/argus-telemetry || result=$?
-          test "$result" = 1
-          result=0
-          ./target/release/argus-action || result=$?
-          test "$result" = 126
+          # Inside Fedora's Docker container the job runs as root, so only assert
+          # non-root refusal when unprivileged; when root, verify argus-action
+          # refuses empty arguments (exit code 3).
+          if [ "$(id -u)" -ne 0 ]; then
+            result=0
+            ./target/release/argus-telemetry || result=$?
+            test "$result" = 1
+            result=0
+            ./target/release/argus-action || result=$?
+            test "$result" = 126
+          else
+            result=0
+            ./target/release/argus-action || result=$?
+            test "$result" = 3
+          fi
 
       - name: Package RPM
         run: bash packaging/linux/build-rpm.sh
