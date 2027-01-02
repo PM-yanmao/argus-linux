@@ -10,6 +10,9 @@
 
 use std::fs;
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, mpsc};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
@@ -184,6 +187,161 @@ pub fn collect_hardware_extras() -> HardwareExtras {
     }
 }
 
+const MAX_CONCURRENT_PROBES: usize = 4;
+const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
+static ACTIVE_PROBES: AtomicUsize = AtomicUsize::new(0);
+
+struct ProbeSlot;
+
+impl ProbeSlot {
+    fn try_acquire() -> Option<Self> {
+        let mut current = ACTIVE_PROBES.load(Ordering::Relaxed);
+        loop {
+            if current >= MAX_CONCURRENT_PROBES {
+                return None;
+            }
+            match ACTIVE_PROBES.compare_exchange_weak(
+                current,
+                current + 1,
+                Ordering::AcqRel,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => return Some(Self),
+                Err(next) => current = next,
+            }
+        }
+    }
+}
+
+impl Drop for ProbeSlot {
+    fn drop(&mut self) {
+        ACTIVE_PROBES.fetch_sub(1, Ordering::Release);
+    }
+}
+
+fn run_bounded_probe(name: &'static str, f: impl FnOnce() -> String + Send + 'static) -> String {
+    let Some(slot) = ProbeSlot::try_acquire() else {
+        return String::new();
+    };
+    let (tx, rx) = mpsc::sync_channel(1);
+    let spawned = std::thread::Builder::new()
+        .name(name.into())
+        .spawn(move || {
+            let _slot = slot;
+            let json = f();
+            let _ = tx.send(json);
+        });
+    if spawned.is_err() {
+        return String::new();
+    }
+    rx.recv_timeout(PROBE_TIMEOUT).unwrap_or_default()
+}
+
+async fn session_is_local_active(
+    conn: &zbus::Connection,
+    session_path: &zbus::zvariant::OwnedObjectPath,
+) -> bool {
+    let Ok(session) = zbus::Proxy::new(
+        conn,
+        "org.freedesktop.login1",
+        session_path.as_str(),
+        "org.freedesktop.login1.Session",
+    )
+    .await
+    else {
+        return false;
+    };
+    let active = session
+        .get_property::<bool>("Active")
+        .await
+        .unwrap_or(false);
+    let remote = session.get_property::<bool>("Remote").await.unwrap_or(true);
+    active && !remote
+}
+
+async fn is_caller_local_active(
+    conn: &zbus::Connection,
+    header: &zbus::message::Header<'_>,
+) -> bool {
+    let Some(sender) = header.sender() else {
+        return false;
+    };
+    let Ok(dbus) = zbus::fdo::DBusProxy::new(conn).await else {
+        return false;
+    };
+    let Ok(uid) = dbus
+        .get_connection_unix_user(sender.to_owned().into())
+        .await
+    else {
+        return false;
+    };
+    if uid == 0 {
+        return true;
+    }
+    let Ok(pid) = dbus
+        .get_connection_unix_process_id(sender.to_owned().into())
+        .await
+    else {
+        return false;
+    };
+    let Ok(login) = zbus::Proxy::new(
+        conn,
+        "org.freedesktop.login1",
+        "/org/freedesktop/login1",
+        "org.freedesktop.login1.Manager",
+    )
+    .await
+    else {
+        return false;
+    };
+
+    // Exact session of the calling process. SSH/remote sessions resolve here
+    // with Remote=true and are denied immediately even if the user also has a
+    // local graphical session.
+    if let Ok(session_path) = login
+        .call::<_, _, zbus::zvariant::OwnedObjectPath>("GetSessionByPID", &(pid,))
+        .await
+    {
+        return session_is_local_active(conn, &session_path).await;
+    }
+
+    // Apps launched by `systemd --user` may live outside a session scope; fall
+    // back to the user's primary display session when it is active and local.
+    let Ok(user_path) = login
+        .call::<_, _, zbus::zvariant::OwnedObjectPath>("GetUser", &(uid,))
+        .await
+    else {
+        return false;
+    };
+    let Ok(user) = zbus::Proxy::new(
+        conn,
+        "org.freedesktop.login1",
+        user_path.as_str(),
+        "org.freedesktop.login1.User",
+    )
+    .await
+    else {
+        return false;
+    };
+    let state = user
+        .get_property::<String>("State")
+        .await
+        .unwrap_or_default();
+    if state != "active" {
+        return false;
+    }
+    let Ok((_, display_path)) = user
+        .get_property::<(String, zbus::zvariant::OwnedObjectPath)>("Display")
+        .await
+    else {
+        return false;
+    };
+    if display_path.as_str() == "/" {
+        return false;
+    }
+    session_is_local_active(conn, &display_path).await
+}
+
 struct TelemetryService;
 
 #[zbus::interface(name = "dev.argus.taskmanager.Telemetry1")]
@@ -192,27 +350,41 @@ impl TelemetryService {
         (TELEMETRY_PROTOCOL, VERSION.to_owned())
     }
 
-    async fn get_disk_details(&self, index: u32) -> String {
+    async fn get_disk_details(
+        &self,
+        #[zbus(connection)] conn: &zbus::Connection,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+        index: u32,
+    ) -> zbus::fdo::Result<String> {
+        if !is_caller_local_active(conn, &header).await {
+            return Err(zbus::fdo::Error::AccessDenied(
+                "local active session required".into(),
+            ));
+        }
         if index >= 4096 {
-            return String::new();
+            return Ok(String::new());
         }
-        // Run blocking ioctl probes on a dedicated thread so the D-Bus loop stays responsive.
-        let (tx, rx) = std::sync::mpsc::sync_channel(1);
-        let spawned = std::thread::Builder::new()
-            .name("argus-telemetry-disk".into())
-            .spawn(move || {
-                let details = argus_core::linux::hardware::disk_details(index);
-                let json = serde_json::to_string(&details).unwrap_or_default();
-                let _ = tx.send(json);
-            });
-        if spawned.is_err() {
-            return String::new();
-        }
-        rx.recv().unwrap_or_default()
+        // Run blocking ioctl probes on a bounded worker thread with timeout so
+        // the D-Bus loop stays responsive.
+        Ok(run_bounded_probe("argus-telemetry-disk", move || {
+            let details = argus_core::linux::hardware::disk_details(index);
+            serde_json::to_string(&details).unwrap_or_default()
+        }))
     }
 
-    async fn get_hardware_extras(&self) -> String {
-        serde_json::to_string(&collect_hardware_extras()).unwrap_or_default()
+    async fn get_hardware_extras(
+        &self,
+        #[zbus(connection)] conn: &zbus::Connection,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+    ) -> zbus::fdo::Result<String> {
+        if !is_caller_local_active(conn, &header).await {
+            return Err(zbus::fdo::Error::AccessDenied(
+                "local active session required".into(),
+            ));
+        }
+        Ok(run_bounded_probe("argus-telemetry-extras", || {
+            serde_json::to_string(&collect_hardware_extras()).unwrap_or_default()
+        }))
     }
 }
 
@@ -254,6 +426,30 @@ pub fn polkit_cache_enabled() -> bool {
     Path::new(POLKIT_CACHE_RULE).is_file()
 }
 
+fn system_connection() -> Option<zbus::blocking::Connection> {
+    reset_cached_connection(false)
+}
+
+fn clear_system_connection() {
+    // Reusing the same Mutex via a helper keeps cache reset local to this module.
+    let _ = reset_cached_connection(true);
+}
+
+fn reset_cached_connection(clear: bool) -> Option<zbus::blocking::Connection> {
+    static CONN: Mutex<Option<zbus::blocking::Connection>> = Mutex::new(None);
+    let mut guard = CONN.lock().ok()?;
+    if clear {
+        *guard = None;
+        return None;
+    }
+    if let Some(conn) = guard.as_ref() {
+        return Some(conn.clone());
+    }
+    let conn = zbus::blocking::Connection::system().ok()?;
+    *guard = Some(conn.clone());
+    Some(conn)
+}
+
 fn is_running_on_bus(conn: &zbus::blocking::Connection) -> bool {
     let Ok(dbus) = zbus::blocking::fdo::DBusProxy::new(conn) else {
         return false;
@@ -261,7 +457,13 @@ fn is_running_on_bus(conn: &zbus::blocking::Connection) -> bool {
     let Ok(name) = BUS_NAME.try_into() else {
         return false;
     };
-    dbus.name_has_owner(name).unwrap_or(false)
+    match dbus.name_has_owner(name) {
+        Ok(owned) => owned,
+        Err(_) => {
+            clear_system_connection();
+            false
+        }
+    }
 }
 
 /// Queries the read-only telemetry service status without activating it.
@@ -272,7 +474,7 @@ pub fn status() -> ServiceStatus {
             ..Default::default()
         };
     }
-    let Ok(conn) = zbus::blocking::Connection::system() else {
+    let Some(conn) = system_connection() else {
         return ServiceStatus {
             state: ServiceState::Unavailable,
             ..Default::default()
@@ -312,7 +514,7 @@ pub fn disk_details(index: u32) -> Option<argus_core::hardware::disk_details::Di
     if index >= 4096 || !is_installed() {
         return None;
     }
-    let conn = zbus::blocking::Connection::system().ok()?;
+    let conn = system_connection()?;
     if !is_running_on_bus(&conn) {
         return None;
     }
@@ -329,7 +531,7 @@ pub fn hardware_extras() -> Option<HardwareExtras> {
     if !is_installed() {
         return None;
     }
-    let conn = zbus::blocking::Connection::system().ok()?;
+    let conn = system_connection()?;
     if !is_running_on_bus(&conn) {
         return None;
     }

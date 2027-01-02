@@ -129,6 +129,12 @@ EOF
 cat > "$STAGE/DEBIAN/postinst" <<'EOF'
 #!/bin/sh
 set -e
+if command -v systemctl >/dev/null 2>&1; then
+    systemctl daemon-reload >/dev/null 2>&1 || true
+    if [ "$1" = "configure" ] && systemctl is-active --quiet argus-telemetry.service 2>/dev/null; then
+        systemctl try-restart argus-telemetry.service >/dev/null 2>&1 || true
+    fi
+fi
 if command -v gtk-update-icon-cache >/dev/null 2>&1; then
     gtk-update-icon-cache -q -f -t /usr/share/icons/hicolor || true
 fi
@@ -141,6 +147,13 @@ cat > "$STAGE/DEBIAN/postrm" <<'EOF'
 #!/bin/sh
 set -e
 if [ "$1" = "remove" ] || [ "$1" = "purge" ]; then
+    if command -v systemctl >/dev/null 2>&1; then
+        systemctl disable --now argus-telemetry.service >/dev/null 2>&1 || true
+        systemctl daemon-reload >/dev/null 2>&1 || true
+    fi
+    if [ "$1" = "purge" ]; then
+        rm -f /etc/polkit-1/rules.d/50-argus-taskmanager.rules
+    fi
     if command -v gtk-update-icon-cache >/dev/null 2>&1; then
         gtk-update-icon-cache -q -f -t /usr/share/icons/hicolor || true
     fi

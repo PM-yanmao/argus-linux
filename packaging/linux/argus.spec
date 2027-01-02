@@ -40,11 +40,22 @@ for sz in 16 32 48 64 256; do
 done
 
 %post
+if command -v systemctl >/dev/null 2>&1; then
+    systemctl daemon-reload >/dev/null 2>&1 || :
+    if [ $1 -ge 2 ] && systemctl is-active --quiet argus-telemetry.service 2>/dev/null; then
+        systemctl try-restart argus-telemetry.service >/dev/null 2>&1 || :
+    fi
+fi
 /usr/bin/gtk-update-icon-cache -q -f -t %{_datadir}/icons/hicolor 2>/dev/null || :
 /usr/bin/update-desktop-database -q %{_datadir}/applications 2>/dev/null || :
 
 %postun
 if [ $1 -eq 0 ]; then
+    if command -v systemctl >/dev/null 2>&1; then
+        systemctl disable --now argus-telemetry.service >/dev/null 2>&1 || :
+        systemctl daemon-reload >/dev/null 2>&1 || :
+    fi
+    rm -f /etc/polkit-1/rules.d/50-argus-taskmanager.rules
     /usr/bin/gtk-update-icon-cache -q -f -t %{_datadir}/icons/hicolor 2>/dev/null || :
     /usr/bin/update-desktop-database -q %{_datadir}/applications 2>/dev/null || :
 fi

@@ -1,9 +1,10 @@
 //! Non-Windows facade for `argus-service`.
 //!
 //! Shared wire protocol and status types live in `crate::wire`. On Linux,
-//! privileged operations route through the on-demand D-Bus + Polkit helper
-//! (`crate::linux_helper`), while Windows-only features (driver setup, IFEO
-//! task manager replacement, scheduled-task elevation) stay stubbed.
+//! read-only hardware telemetry uses `crate::linux_telemetry` and one-shot
+//! privileged write actions use `crate::linux_action` via `pkexec`, while
+//! Windows-only features (driver setup, IFEO task manager replacement,
+//! scheduled-task elevation) stay stubbed.
 
 use std::borrow::Cow;
 use std::fmt;
@@ -44,7 +45,7 @@ pub fn status() -> Result<ServiceStatus, ServiceIssue> {
 pub fn manage(action: ManageServiceAction) -> Result<ServiceStatus, ServiceIssue> {
     #[cfg(target_os = "linux")]
     {
-        return match action {
+        match action {
             ManageServiceAction::Install | ManageServiceAction::Start => {
                 crate::linux_telemetry::set_enabled(true)
             }
@@ -52,7 +53,7 @@ pub fn manage(action: ManageServiceAction) -> Result<ServiceStatus, ServiceIssue
             ManageServiceAction::Update | ManageServiceAction::Repair => {
                 Ok(crate::linux_telemetry::status())
             }
-        };
+        }
     }
     #[cfg(not(target_os = "linux"))]
     {

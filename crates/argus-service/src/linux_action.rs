@@ -108,9 +108,13 @@ pub fn route(operation: Operation) -> Result<Routed, ServiceIssue> {
         };
         Ok(Routed::Replied(Box::new(reply)))
     } else {
-        Ok(Routed::Replied(Box::new(Reply::Error(map_exit_code(
-            status.code(),
-        )))))
+        match status.code() {
+            Some(126) | None => Err(ServiceIssue::Canceled),
+            Some(127) => Err(ServiceIssue::Text {
+                message: "pkexec is unavailable".into(),
+            }),
+            code => Ok(Routed::Replied(Box::new(Reply::Error(map_exit_code(code))))),
+        }
     }
 }
 
@@ -198,7 +202,12 @@ fn encode_args(op: &Operation) -> Option<Vec<String>> {
                 ServiceAction::Stop => "stop",
                 ServiceAction::Restart => "restart",
             };
-            Some(vec!["service".into(), "control".into(), name.clone(), verb.into()])
+            Some(vec![
+                "service".into(),
+                "control".into(),
+                name.clone(),
+                verb.into(),
+            ])
         }
         Operation::ServiceStartType { name, start_type } => {
             let mode = match start_type {
@@ -358,11 +367,7 @@ fn dispatch(args: &[String]) -> Result<(), ActionError> {
             }
         }
         ["polkit-cache", "on"] => {
-            let path = Path::new(POLKIT_CACHE_RULE);
-            if let Some(parent) = path.parent() {
-                fs::create_dir_all(parent).map_err(|_| ActionError::Failed)?;
-            }
-            fs::write(path, POLKIT_CACHE_CONTENT).map_err(|_| ActionError::Failed)
+            write_rule_atomic(Path::new(POLKIT_CACHE_RULE), POLKIT_CACHE_CONTENT)
         }
         ["polkit-cache", "off"] => {
             let path = Path::new(POLKIT_CACHE_RULE);
@@ -409,6 +414,38 @@ fn valid_abs_path(path: &str) -> bool {
             .any(|c| matches!(c, std::path::Component::ParentDir))
 }
 
+fn write_rule_atomic(path: &Path, content: &str) -> Result<(), ActionError> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let parent = path.parent().ok_or(ActionError::Failed)?;
+    fs::create_dir_all(parent).map_err(|_| ActionError::Failed)?;
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or(ActionError::Failed)?;
+    let tmp = parent.join(format!(".{file_name}.{}.tmp", std::process::id()));
+
+    let write_result = (|| -> std::io::Result<()> {
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o644)
+            .open(&tmp)?;
+        file.write_all(content.as_bytes())?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&tmp, path)?;
+        Ok(())
+    })();
+
+    if write_result.is_err() {
+        let _ = fs::remove_file(&tmp);
+        return Err(ActionError::Failed);
+    }
+    Ok(())
+}
+
 fn write_bounded_json<T: serde::Serialize>(value: &T) -> Result<(), ActionError> {
     use std::io::Write;
     let json = serde_json::to_vec(value).map_err(|_| ActionError::Failed)?;
@@ -421,20 +458,43 @@ fn write_bounded_json<T: serde::Serialize>(value: &T) -> Result<(), ActionError>
 }
 
 fn run_pkexec_json<T: serde::de::DeserializeOwned>(args: &[&str]) -> Result<T, ServiceIssue> {
+    use std::io::Read;
+    use std::process::Stdio;
+
     if !Path::new(ACTION_BIN).is_file() {
         return Err(ServiceIssue::Text {
             message: "argus-action is not installed".into(),
         });
     }
-    let output = Command::new(PKEXEC_BIN)
+    let mut child = Command::new(PKEXEC_BIN)
         .arg(ACTION_BIN)
         .args(args)
-        .output()
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
         .map_err(|e| ServiceIssue::Text {
             message: e.to_string(),
         })?;
-    if !output.status.success() {
-        return match output.status.code() {
+    let mut stdout = Vec::new();
+    let read_res = child
+        .stdout
+        .take()
+        .map(|pipe| {
+            pipe.take((crate::wire::MAX_REPLY + 1) as u64)
+                .read_to_end(&mut stdout)
+        })
+        .unwrap_or(Ok(0));
+    if stdout.len() > crate::wire::MAX_REPLY {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(ServiceIssue::Incompatible);
+    }
+    let status = child.wait().map_err(|e| ServiceIssue::Text {
+        message: e.to_string(),
+    })?;
+    if !status.success() {
+        return match status.code() {
             Some(126) => Err(ServiceIssue::Canceled),
             Some(127) => Err(ServiceIssue::Text {
                 message: "pkexec is unavailable".into(),
@@ -443,10 +503,10 @@ fn run_pkexec_json<T: serde::de::DeserializeOwned>(args: &[&str]) -> Result<T, S
             None => Err(ServiceIssue::Canceled),
         };
     }
-    if output.stdout.len() > crate::wire::MAX_REPLY {
+    if read_res.is_err() || stdout.len() > crate::wire::MAX_REPLY {
         return Err(ServiceIssue::Incompatible);
     }
-    serde_json::from_slice(&output.stdout).map_err(|_| ServiceIssue::Incompatible)
+    serde_json::from_slice(&stdout).map_err(|_| ServiceIssue::Incompatible)
 }
 
 /// Runs a one-shot privileged process inspection (`handles`/`files`/`modules`/`threads`)
@@ -547,5 +607,17 @@ mod tests {
         assert!(!valid_abs_path("/tmp/../etc/shadow"));
         assert!(!valid_abs_path("/tmp/foo\0bar"));
         assert!(valid_abs_path("/tmp/test.lock"));
+    }
+
+    #[test]
+    fn writes_rule_atomically_with_0644_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("argus-rule-test-{}", std::process::id()));
+        let path = dir.join("50-argus-taskmanager.rules");
+        write_rule_atomic(&path, "test rule").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "test rule");
+        let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o644);
+        let _ = fs::remove_dir_all(&dir);
     }
 }

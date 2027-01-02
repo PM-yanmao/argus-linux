@@ -1,0 +1,64 @@
+name: Linux CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Test & Clippy (Ubuntu 24.04)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            iproute2 \
+            systemd \
+            pkg-config \
+            libssl-dev \
+            libwayland-dev \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            libxcb1-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev \
+            libfontconfig1-dev \
+            python3
+
+      - name: Install Rust toolchain
+        run: rustup default "$(cat .rust-version)"
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: linux-x86_64
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Run unit tests
+        run: |
+          cargo test --locked -p argus-core --lib linux
+          cargo test --locked -p argus-service --lib
+          cargo test --locked -p argus-view-logic --lib
+          cargo test --locked -p argus-app --test build_kind
+
+      - name: Run Clippy on Linux crates
+        run: |
+          cargo clippy --locked -p argus-core --lib --no-deps -- -D warnings
+          cargo clippy --locked -p argus-service --lib --bin argus-telemetry --bin argus-action --tests --no-deps -- -D warnings
+
+      - name: Check packaging script syntax
+        run: bash -n packaging/linux/build-deb.sh packaging/linux/build-rpm.sh packaging/linux/build-appimage.sh
