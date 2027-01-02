@@ -465,6 +465,7 @@
     "shell.resume",
     "shell.search.",
     "shell.status.",
+    "shell.tray.",
     "shell.viewMode.",
     "shell.window.",
     "startup.blocked.",

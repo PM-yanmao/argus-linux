@@ -79,7 +79,7 @@
     "title": "Her şey hazır",
     "body": "Daha hızlı dolaşmanın birkaç yolu:",
     "pages": "{keys} veya {cycle} sayfalar arasında geçiş yapar, {search} geçerli sayfada arar",
-    "menu": "Bir işlemi sonlandırmak, önceliğini değiştirmek, verimlilik modunu açmak veya kural eklemek için ona sağ tıklayın; Ctrl + tıklama veya Shift + tıklama, aynı anda işlem yapmak için birkaç tane seçer",
+    "menu": "Bir işlemi sonlandırmak, önceliğini değiştirmek, CPU çekirdeklerini bağlamak veya kural eklemek için ona sağ tıklayın; Ctrl + tıklama veya Shift + tıklama, aynı anda işlem yapmak için birkaç tane seçer",
     "pick": "İşlemini bulmak için sağ üstteki artı imleci düğmesini herhangi bir pencerenin üzerine sürükleyin",
     "drop": "Bir dosyayı veya klasörü kullanan işlemleri bulmak için onu pencereye bırakın",
     "history": "Geçmiş sayfası, kaynak kullanımını ve her andaki en yoğun işlemleri kaydeder; bir işlemin bağlam menüsündeki İşlemi izle, o programın değerlerini kaydetmeye devam eder",

@@ -132,5 +132,8 @@
     "label": "Trova processo della finestra",
     "hint": "Premere e trascinare su una finestra, poi rilasciare per individuarne il processo",
     "dragNotice": "Premere e trascinare il mirino su una finestra di destinazione, poi rilasciare per individuarne il processo."
+  },
+  "tray": {
+    "open": "Open Argus"
   }
 }

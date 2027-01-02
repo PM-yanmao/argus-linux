@@ -131,5 +131,8 @@
     "label": "Prozess über Fenster finden",
     "hint": "Gedrückt halten, auf ein Zielfenster ziehen und loslassen, um den Prozess anzuzeigen",
     "dragNotice": "Fadenkreuz gedrückt halten, auf ein Zielfenster ziehen und loslassen, um den Prozess anzuzeigen."
+  },
+  "tray": {
+    "open": "Open Argus"
   }
 }

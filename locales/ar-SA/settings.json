@@ -250,6 +250,17 @@
       "body": "فُقد سجل التفويض ولا يمكن التحقق من الحساب المفوَّض سابقًا. سيُعيد الإصلاح تثبيت ملفات الخدمة وتفويضها لحساب Windows الحالي (لنسخ Argus التي تم التحقق منها فقط)، وسيُستعاد مدير مهام Windows أولًا. يتطلب الإصلاح إذن المسؤول.",
       "confirm": "الإصلاح والتمكين",
       "action": "إصلاح الخدمة"
+    },
+    "linux": {
+      "title": "Root privileges (sudo / pkexec)",
+      "desc": "Run with root privileges to manage all system processes, read restricted DMI/I/O telemetry, and control system services directly.",
+      "requesting": "Requesting authorization…",
+      "elevated": "Running as root (UID 0)",
+      "standard": "Running as standard user",
+      "noteStandard": "Restart here to run Argus as root while keeping the tray and widgets in your user session.",
+      "noteConnected": "Connected to the user session. The tray and widgets run without root privileges.",
+      "noteDisconnected": "No user session connected. Start Argus as a regular user and restart as root here.",
+      "restartAsRoot": "Restart as root"
     }
   },
   "taskManager": {
@@ -772,6 +783,14 @@
       "title": "تفعيل التشغيل كمسؤول في النسخة المحمولة؟",
       "body": "يسجّل هذا الخيار مهمة دائمة في مجدول المهام ويحتفظ بنسخة محمية ضمن Program Files\\Argus Privileged. لا تتضمن النسخة المحمولة إدخال إلغاء تثبيت؛ أوقف هذا الخيار أو استخدم «تنظيف مكونات النظام» قبل نقل الملف أو حذفه. يُنصح بالإصدار المثبَّت للاستخدام اليومي.",
       "confirm": "تفعيل على أي حال"
+    },
+    "linux": {
+      "resolveExecutable": "Cannot resolve Argus executable: {error}",
+      "missingHelper": "pkexec not found and sudo failed: {error}",
+      "launchPkexec": "Failed to launch pkexec: {error}",
+      "cancelled": "Administrator authorization was cancelled",
+      "failedWithCode": "Failed to acquire root privileges (exit code {code})",
+      "failed": "Failed to acquire root privileges"
     }
   },
   "appearance": {

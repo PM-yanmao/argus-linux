@@ -250,6 +250,17 @@
       "body": "Yetkilendirme kaydı eksik olduğundan daha önce yetkilendirilen hesap doğrulanamıyor. Onarım, hizmet dosyalarını yeniden yükler ve hizmeti geçerli Windows hesabına yetkilendirir (yalnızca doğrulanmış Argus kopyaları için). Etkin Görev Yöneticisi değişimi varsa önce Windows Görev Yöneticisi geri yüklenir. Yönetici izni gerekir.",
       "confirm": "Onar ve etkinleştir",
       "action": "Hizmeti onar"
+    },
+    "linux": {
+      "title": "Root privileges (sudo / pkexec)",
+      "desc": "Run with root privileges to manage all system processes, read restricted DMI/I/O telemetry, and control system services directly.",
+      "requesting": "Requesting authorization…",
+      "elevated": "Running as root (UID 0)",
+      "standard": "Running as standard user",
+      "noteStandard": "Restart here to run Argus as root while keeping the tray and widgets in your user session.",
+      "noteConnected": "Connected to the user session. The tray and widgets run without root privileges.",
+      "noteDisconnected": "No user session connected. Start Argus as a regular user and restart as root here.",
+      "restartAsRoot": "Restart as root"
     }
   },
   "taskManager": {
@@ -736,6 +747,14 @@
       "title": "Taşınabilir sürümde yönetici olarak çalıştırma açılsın mı?",
       "body": "Bu seçenek Görev Zamanlayıcı'ya kalıcı bir görev kaydeder ve Program Files\\Argus Privileged altında korumalı bir kopya tutar. Taşınabilir sürümde kaldırma girdisi yoktur; bu dosyayı taşımadan veya silmeden önce kapatın ya da “Sistem bileşenlerini temizle” seçeneğini kullanın. Günlük kullanım için yükleyici önerilir.",
       "confirm": "Yine de aç"
+    },
+    "linux": {
+      "resolveExecutable": "Cannot resolve Argus executable: {error}",
+      "missingHelper": "pkexec not found and sudo failed: {error}",
+      "launchPkexec": "Failed to launch pkexec: {error}",
+      "cancelled": "Administrator authorization was cancelled",
+      "failedWithCode": "Failed to acquire root privileges (exit code {code})",
+      "failed": "Failed to acquire root privileges"
     }
   },
   "appearance": {

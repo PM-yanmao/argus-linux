@@ -74,8 +74,13 @@ pub(crate) fn family_usable(name: &str) -> Option<bool> {
     }))
 }
 
-#[test]
-fn font_ranges() {
-    assert!(covers("20-7e 4e00", "A一"));
-    assert!(!covers("20-7e 4e00", "二"));
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn font_ranges() {
+        assert!(covers("20-7e 4e00", "A一"));
+        assert!(!covers("20-7e 4e00", "二"));
+    }
 }

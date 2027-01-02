@@ -735,7 +735,9 @@
     "utilization": "Використання",
     "sharedMemory": "Спільна пам’ять",
     "totalMemory": "Загальна пам’ять",
-    "physicalLocation": "Фізичне розташування"
+    "physicalLocation": "Фізичне розташування",
+    "maxSpeed": "Max speed",
+    "device": "Device"
   },
   "battery": {
     "title": "Акумулятор",

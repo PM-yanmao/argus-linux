@@ -250,6 +250,17 @@
       "body": "Il record di autorizzazione è mancante, quindi non è possibile verificare l'account autorizzato in precedenza. La riparazione reinstalla i file del servizio e autorizza l'account Windows corrente (solo per le copie verificate di Argus). L'eventuale sostituzione attiva di Gestione attività viene prima ripristinata. Richiede autorizzazioni di amministratore.",
       "confirm": "Ripara e abilita",
       "action": "Ripara servizio"
+    },
+    "linux": {
+      "title": "Root privileges (sudo / pkexec)",
+      "desc": "Run with root privileges to manage all system processes, read restricted DMI/I/O telemetry, and control system services directly.",
+      "requesting": "Requesting authorization…",
+      "elevated": "Running as root (UID 0)",
+      "standard": "Running as standard user",
+      "noteStandard": "Restart here to run Argus as root while keeping the tray and widgets in your user session.",
+      "noteConnected": "Connected to the user session. The tray and widgets run without root privileges.",
+      "noteDisconnected": "No user session connected. Start Argus as a regular user and restart as root here.",
+      "restartAsRoot": "Restart as root"
     }
   },
   "taskManager": {
@@ -745,6 +756,14 @@
       "title": "Attivare l'esecuzione come amministratore nella versione portatile?",
       "body": "Viene registrata un'attività permanente nell'Utilità di pianificazione e viene conservata una copia protetta in Program Files\\Argus Privileged. La versione portatile non ha una voce di disinstallazione in Windows; prima di spostare o eliminare questo file, disattivare questa opzione o usare «Pulisci componenti di sistema». Per l'uso quotidiano si consiglia la versione installata.",
       "confirm": "Attiva comunque"
+    },
+    "linux": {
+      "resolveExecutable": "Cannot resolve Argus executable: {error}",
+      "missingHelper": "pkexec not found and sudo failed: {error}",
+      "launchPkexec": "Failed to launch pkexec: {error}",
+      "cancelled": "Administrator authorization was cancelled",
+      "failedWithCode": "Failed to acquire root privileges (exit code {code})",
+      "failed": "Failed to acquire root privileges"
     }
   },
   "appearance": {

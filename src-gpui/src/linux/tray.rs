@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use argus_core::{Snapshot, i18n};
+use argus_core::Snapshot;
 use zbus::object_server::SignalEmitter;
 use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
 
@@ -122,20 +122,25 @@ pub(crate) fn ensure_desktop_integration() {
             exec.into_owned()
         };
         let desktop = format!(
-            "[Desktop Entry]\n\
-             Type=Application\n\
-             Version=1.0\n\
-             Name=Argus\n\
-             GenericName=Task Manager\n\
-             GenericName[zh_CN]=任务管理器\n\
-             Comment=Native system monitor and task manager\n\
-             Comment[zh_CN]=原生系统监控与任务管理器\n\
-             Exec={exec_quoted}\n\
-             Icon={icon_field}\n\
-             Terminal=false\n\
-             Categories=System;Monitor;\n\
-             StartupNotify=true\n\
-             StartupWMClass={APP_ID}\n"
+            concat!(
+                "[Desktop Entry]\n",
+                "Type=Application\n",
+                "Version=1.0\n",
+                "Name=Argus\n",
+                "GenericName=Task Manager\n",
+                "GenericName[zh_CN]=任务管理器\n", // i18n-ignore: XDG .desktop localized entry
+                "Comment=Native system monitor and task manager\n",
+                "Comment[zh_CN]=原生系统监控与任务管理器\n", // i18n-ignore: XDG .desktop localized entry
+                "Exec={exec_quoted}\n",
+                "Icon={icon_field}\n",
+                "Terminal=false\n",
+                "Categories=System;Monitor;\n",
+                "StartupNotify=true\n",
+                "StartupWMClass={APP_ID}\n",
+            ),
+            exec_quoted = exec_quoted,
+            icon_field = icon_field,
+            APP_ID = APP_ID,
         );
         if write_if_changed(&desktop_path, desktop.as_bytes()) {
             changed = true;
@@ -376,24 +381,12 @@ pub(crate) fn stop() {
     }
 }
 
-fn is_zh() -> bool {
-    i18n::shown_tag().starts_with("zh")
-}
-
 fn label_open() -> String {
-    if is_zh() {
-        "打开 Argus".to_owned()
-    } else {
-        "Open Argus".to_owned()
-    }
+    argus_core::tr!("shell.tray.open")
 }
 
 fn label_quit() -> String {
-    if is_zh() {
-        "退出 Argus".to_owned()
-    } else {
-        "Quit Argus".to_owned()
-    }
+    argus_core::tr!("settings.about.quit")
 }
 
 struct StatusNotifierItem {

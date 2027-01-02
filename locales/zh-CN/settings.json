@@ -250,6 +250,17 @@
       "body": "授权记录已丢失，无法确认原授权账户。修复将重装服务文件并授权给当前 Windows 账户（仅限通过验证的 Argus），已启用的任务管理器替换将先恢复为 Windows 任务管理器。修复需管理员授权。",
       "confirm": "修复并启用",
       "action": "修复服务"
+    },
+    "linux": {
+      "title": "管理员权限（sudo / pkexec）",
+      "desc": "获取 root 权限以管理所有系统进程、读取受限 DMI/IO 信息及直接控制系统服务。",
+      "requesting": "正在请求授权…",
+      "elevated": "已获取 root 权限（UID 0）",
+      "standard": "当前为标准用户权限",
+      "noteStandard": "从这里提权后，主程序以管理员身份运行，托盘和小组件仍由当前用户运行。",
+      "noteConnected": "已连接普通用户的桌面会话。托盘和小组件不使用管理员权限。",
+      "noteDisconnected": "未连接普通用户的桌面会话。请用普通用户启动 Argus，再从这里提权。",
+      "restartAsRoot": "以管理员权限重启"
     }
   },
   "taskManager": {
@@ -709,6 +720,14 @@
       "title": "在免安装版中开启管理员运行？",
       "body": "开启后会在任务计划程序注册持久化任务，并在 Program Files 下的 Argus Privileged 保留受保护副本。免安装版没有系统卸载入口，移动或删除程序文件前务必先关闭此开关或使用“清理系统组件”。日常使用建议改用安装版。",
       "confirm": "仍然开启"
+    },
+    "linux": {
+      "resolveExecutable": "无法定位 Argus 可执行文件：{error}",
+      "missingHelper": "未找到 pkexec 或无法运行 sudo：{error}",
+      "launchPkexec": "启动 pkexec 失败：{error}",
+      "cancelled": "已取消管理员授权",
+      "failedWithCode": "获取 root 权限失败（退出码 {code}）",
+      "failed": "获取 root 权限失败"
     }
   },
   "appearance": {

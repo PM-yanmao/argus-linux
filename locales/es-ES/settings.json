@@ -250,6 +250,17 @@
       "body": "Falta el registro de autorización y no se puede verificar la cuenta autorizada originalmente. La reparación reinstala los archivos del servicio y lo autoriza para la cuenta actual de Windows (solo para copias verificadas de Argus). Si el Administrador de tareas estaba sustituido, se restaurará primero. Requiere autorización de administrador.",
       "confirm": "Reparar y habilitar",
       "action": "Reparar servicio"
+    },
+    "linux": {
+      "title": "Root privileges (sudo / pkexec)",
+      "desc": "Run with root privileges to manage all system processes, read restricted DMI/I/O telemetry, and control system services directly.",
+      "requesting": "Requesting authorization…",
+      "elevated": "Running as root (UID 0)",
+      "standard": "Running as standard user",
+      "noteStandard": "Restart here to run Argus as root while keeping the tray and widgets in your user session.",
+      "noteConnected": "Connected to the user session. The tray and widgets run without root privileges.",
+      "noteDisconnected": "No user session connected. Start Argus as a regular user and restart as root here.",
+      "restartAsRoot": "Restart as root"
     }
   },
   "taskManager": {
@@ -745,6 +756,14 @@
       "title": "¿Activar la ejecución como administrador en la versión portátil?",
       "body": "Esto registra una tarea persistente en el Programador de tareas y guarda una copia protegida en Program Files\\Argus Privileged. La versión portátil no tiene entrada de desinstalación en Windows; desactívala o usa «Limpiar componentes del sistema» antes de mover o eliminar este archivo. Para uso diario se recomienda el instalador.",
       "confirm": "Activar de todos modos"
+    },
+    "linux": {
+      "resolveExecutable": "Cannot resolve Argus executable: {error}",
+      "missingHelper": "pkexec not found and sudo failed: {error}",
+      "launchPkexec": "Failed to launch pkexec: {error}",
+      "cancelled": "Administrator authorization was cancelled",
+      "failedWithCode": "Failed to acquire root privileges (exit code {code})",
+      "failed": "Failed to acquire root privileges"
     }
   },
   "appearance": {

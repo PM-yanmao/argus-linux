@@ -131,5 +131,8 @@
     "label": "Find window’s process",
     "hint": "Press and drag onto a window, then release to locate its process",
     "dragNotice": "Press and drag the crosshair onto a target window, then release to locate its process."
+  },
+  "tray": {
+    "open": "Open Argus"
   }
 }

@@ -250,6 +250,17 @@
       "body": "L’enregistrement d’autorisation est manquant et le compte initialement autorisé ne peut pas être vérifié. La réparation réinstalle les fichiers du service et l’autorise pour le compte Windows actuel (uniquement pour les copies vérifiées d’Argus). Le Gestionnaire des tâches Windows est d’abord restauré s’il était remplacé. Autorisation d’administrateur requise.",
       "confirm": "Réparer et activer",
       "action": "Réparer le service"
+    },
+    "linux": {
+      "title": "Root privileges (sudo / pkexec)",
+      "desc": "Run with root privileges to manage all system processes, read restricted DMI/I/O telemetry, and control system services directly.",
+      "requesting": "Requesting authorization…",
+      "elevated": "Running as root (UID 0)",
+      "standard": "Running as standard user",
+      "noteStandard": "Restart here to run Argus as root while keeping the tray and widgets in your user session.",
+      "noteConnected": "Connected to the user session. The tray and widgets run without root privileges.",
+      "noteDisconnected": "No user session connected. Start Argus as a regular user and restart as root here.",
+      "restartAsRoot": "Restart as root"
     }
   },
   "taskManager": {
@@ -745,6 +756,14 @@
       "title": "Activer l’exécution en tant qu’administrateur dans la version portable ?",
       "body": "Cela enregistre une tâche persistante dans le Planificateur de tâches et conserve une copie protégée dans Program Files\\Argus Privileged. La version portable n’a pas d’entrée de désinstallation ; désactivez cette option ou utilisez « Nettoyer les composants système » avant de déplacer ou supprimer ce fichier. L’installeur est recommandé au quotidien.",
       "confirm": "Activer quand même"
+    },
+    "linux": {
+      "resolveExecutable": "Cannot resolve Argus executable: {error}",
+      "missingHelper": "pkexec not found and sudo failed: {error}",
+      "launchPkexec": "Failed to launch pkexec: {error}",
+      "cancelled": "Administrator authorization was cancelled",
+      "failedWithCode": "Failed to acquire root privileges (exit code {code})",
+      "failed": "Failed to acquire root privileges"
     }
   },
   "appearance": {

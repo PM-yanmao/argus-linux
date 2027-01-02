@@ -710,7 +710,9 @@
     "utilization": "사용률",
     "sharedMemory": "공유 메모리",
     "totalMemory": "전체 메모리",
-    "physicalLocation": "물리적 위치"
+    "physicalLocation": "물리적 위치",
+    "maxSpeed": "Max speed",
+    "device": "Device"
   },
   "battery": {
     "title": "배터리",

@@ -56,7 +56,6 @@ impl Desktop {
         };
         let util = npu_percent(npu);
         let info = npu.info.as_deref();
-        let is_zh = argus_core::i18n::shown_tag().starts_with("zh");
         let fmt_mhz = |mhz: u32| -> (String, String) {
             if mhz >= 1000 {
                 (
@@ -114,11 +113,7 @@ impl Desktop {
         if let Some(max_mhz) = npu.max_freq_mhz {
             let (val, unit) = fmt_mhz(max_mhz);
             specs.push((
-                if is_zh {
-                    "最大频率".to_owned()
-                } else {
-                    "Max speed".to_owned()
-                },
+                label("performance.npu.maxSpeed"),
                 plain(format!("{val} {unit}")),
             ));
         }
@@ -158,14 +153,7 @@ impl Desktop {
             ));
         }
         if !npu.id.is_empty() {
-            specs.push((
-                if is_zh {
-                    "设备".to_owned()
-                } else {
-                    "Device".to_owned()
-                },
-                plain(npu.id.clone()),
-            ));
+            specs.push((label("performance.npu.device"), plain(npu.id.clone())));
         }
         vec![
             self.perf_head(device.title.clone(), Some(device.model.clone()), None),

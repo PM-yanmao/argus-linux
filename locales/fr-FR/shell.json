@@ -132,5 +132,8 @@
     "label": "Trouver le processus d’une fenêtre",
     "hint": "Maintenir et faire glisser vers une fenêtre, puis relâcher pour afficher son processus",
     "dragNotice": "Maintenir le réticule enfoncé et le faire glisser vers une fenêtre cible, puis relâcher pour afficher son processus."
+  },
+  "tray": {
+    "open": "Open Argus"
   }
 }

@@ -725,7 +725,9 @@
     "utilization": "Kullanım",
     "sharedMemory": "Paylaşılan bellek",
     "totalMemory": "Toplam bellek",
-    "physicalLocation": "Fiziksel konum"
+    "physicalLocation": "Fiziksel konum",
+    "maxSpeed": "Max speed",
+    "device": "Device"
   },
   "battery": {
     "title": "Pil",

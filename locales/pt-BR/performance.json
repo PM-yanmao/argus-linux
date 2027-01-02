@@ -734,7 +734,9 @@
     "utilization": "Utilização",
     "sharedMemory": "Memória compartilhada",
     "totalMemory": "Memória total",
-    "physicalLocation": "Localização física"
+    "physicalLocation": "Localização física",
+    "maxSpeed": "Max speed",
+    "device": "Device"
   },
   "battery": {
     "title": "Bateria",

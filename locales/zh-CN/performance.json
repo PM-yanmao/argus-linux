@@ -710,7 +710,9 @@
     "utilization": "利用率",
     "sharedMemory": "共享内存",
     "totalMemory": "总内存",
-    "physicalLocation": "物理位置"
+    "physicalLocation": "物理位置",
+    "maxSpeed": "最大频率",
+    "device": "设备"
   },
   "battery": {
     "title": "电池",

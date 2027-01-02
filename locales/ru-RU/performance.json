@@ -740,7 +740,9 @@
     "utilization": "Загрузка",
     "sharedMemory": "Общая память",
     "totalMemory": "Всего памяти",
-    "physicalLocation": "Физическое расположение"
+    "physicalLocation": "Физическое расположение",
+    "maxSpeed": "Max speed",
+    "device": "Device"
   },
   "battery": {
     "title": "Батарея",

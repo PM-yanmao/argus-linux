@@ -722,7 +722,9 @@
     "utilization": "使用率",
     "sharedMemory": "共有メモリ",
     "totalMemory": "合計メモリ",
-    "physicalLocation": "物理的な場所"
+    "physicalLocation": "物理的な場所",
+    "maxSpeed": "Max speed",
+    "device": "Device"
   },
   "battery": {
     "title": "バッテリー",

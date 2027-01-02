@@ -250,6 +250,17 @@
       "body": "認証記録が見つからないため、元の認証アカウントを確認できません。修復ではサービス ファイルを再インストールし、現在の Windows アカウントを認証します（検証済みの Argus のみ）。タスク マネージャーの置き換えが有効な場合は先に復元します。管理者権限が必要です。",
       "confirm": "修復して有効にする",
       "action": "サービスを修復"
+    },
+    "linux": {
+      "title": "Root privileges (sudo / pkexec)",
+      "desc": "Run with root privileges to manage all system processes, read restricted DMI/I/O telemetry, and control system services directly.",
+      "requesting": "Requesting authorization…",
+      "elevated": "Running as root (UID 0)",
+      "standard": "Running as standard user",
+      "noteStandard": "Restart here to run Argus as root while keeping the tray and widgets in your user session.",
+      "noteConnected": "Connected to the user session. The tray and widgets run without root privileges.",
+      "noteDisconnected": "No user session connected. Start Argus as a regular user and restart as root here.",
+      "restartAsRoot": "Restart as root"
     }
   },
   "taskManager": {
@@ -717,6 +728,14 @@
       "title": "ポータブル版で管理者実行を有効にしますか？",
       "body": "有効にするとタスク スケジューラに永続タスクが登録され、Program Files 配下の Argus Privileged に保護されたコピーが作成されます。ポータブル版にはアンインストール項目がないため、移動や削除の前にこのスイッチをオフにするか「システム コンポーネントを整理」を実行してください。日常利用にはインストール版をおすすめします。",
       "confirm": "有効にする"
+    },
+    "linux": {
+      "resolveExecutable": "Cannot resolve Argus executable: {error}",
+      "missingHelper": "pkexec not found and sudo failed: {error}",
+      "launchPkexec": "Failed to launch pkexec: {error}",
+      "cancelled": "Administrator authorization was cancelled",
+      "failedWithCode": "Failed to acquire root privileges (exit code {code})",
+      "failed": "Failed to acquire root privileges"
     }
   },
   "appearance": {

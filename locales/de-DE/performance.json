@@ -728,7 +728,9 @@
     "utilization": "Auslastung",
     "sharedMemory": "Gemeinsamer Speicher",
     "totalMemory": "Gesamtspeicher",
-    "physicalLocation": "Physischer Standort"
+    "physicalLocation": "Physischer Standort",
+    "maxSpeed": "Max speed",
+    "device": "Device"
   },
   "battery": {
     "title": "Akku",

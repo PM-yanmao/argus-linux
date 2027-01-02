@@ -79,7 +79,7 @@
     "title": "Configuración completada",
     "body": "Algunas formas de trabajar con mayor rapidez:",
     "pages": "{keys} o {cycle} cambia de página; {search} busca en la página actual",
-    "menu": "Haga clic derecho en un proceso para finalizarlo, cambiar su prioridad, activar el modo de eficiencia o añadir una regla; con Ctrl + clic o Mayús + clic se seleccionan varios para actuar sobre todos a la vez",
+    "menu": "Haga clic derecho en un proceso para finalizarlo, cambiar su prioridad, asignar núcleos de CPU o añadir una regla; con Ctrl + clic o Mayús + clic se seleccionan varios para actuar sobre todos a la vez",
     "pick": "Arrastre el botón de la mira, arriba a la derecha, hasta cualquier ventana para encontrar su proceso",
     "drop": "Arrastre un archivo o una carpeta a la ventana para encontrar los procesos que lo utilizan",
     "history": "Historial conserva el uso de recursos y los procesos más activos en cada momento; Observar proceso, en el menú contextual de un proceso, registra de forma continua las lecturas de ese programa",

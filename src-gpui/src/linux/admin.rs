@@ -64,10 +64,6 @@ fn collect_elevated_env() -> Vec<String> {
     vars
 }
 
-fn is_zh() -> bool {
-    argus_core::i18n::shown_tag().starts_with("zh")
-}
-
 pub fn set_mode(
     app: &Host,
     enabled: bool,
@@ -79,12 +75,10 @@ pub fn set_mode(
     }
 
     let exe = std::env::current_exe().map_err(|e| {
-        let msg = if is_zh() {
-            format!("无法定位 Argus 可执行文件：{e}")
-        } else {
-            format!("Cannot resolve Argus executable: {e}")
-        };
-        Guided::new(msg, None)
+        Guided::new(
+            argus_core::tr!("settings.administrator.linux.resolveExecutable", error = e),
+            None,
+        )
     })?;
 
     let bridge = crate::shell::bridge::prepare(&exe)
@@ -123,47 +117,27 @@ pub fn set_mode(
                 .stderr(Stdio::null())
                 .status()
                 .map_err(|e| {
-                    let msg = if is_zh() {
-                        format!("未找到 pkexec 或无法运行 sudo：{e}")
-                    } else {
-                        format!("pkexec not found and sudo failed: {e}")
-                    };
-                    Guided::new(msg, None)
+                    Guided::new(
+                        argus_core::tr!("settings.administrator.linux.missingHelper", error = e),
+                        None,
+                    )
                 })?
         }
         Err(err) => {
-            let msg = if is_zh() {
-                format!("启动 pkexec 失败：{err}")
-            } else {
-                format!("Failed to launch pkexec: {err}")
-            };
-            return Err(Guided::new(msg, None));
+            return Err(Guided::new(
+                argus_core::tr!("settings.administrator.linux.launchPkexec", error = err),
+                None,
+            ));
         }
     };
 
     if !status_out.success() {
         let msg = match status_out.code() {
-            Some(126 | 127) => {
-                if is_zh() {
-                    "已取消管理员授权".to_owned()
-                } else {
-                    "Administrator authorization was cancelled".to_owned()
-                }
-            }
+            Some(126 | 127) => argus_core::tr!("settings.administrator.linux.cancelled"),
             Some(code) => {
-                if is_zh() {
-                    format!("获取 root 权限失败（退出码 {code}）")
-                } else {
-                    format!("Failed to acquire root privileges (exit code {code})")
-                }
+                argus_core::tr!("settings.administrator.linux.failedWithCode", code = code)
             }
-            None => {
-                if is_zh() {
-                    "获取 root 权限失败".to_owned()
-                } else {
-                    "Failed to acquire root privileges".to_owned()
-                }
-            }
+            None => argus_core::tr!("settings.administrator.linux.failed"),
         };
         return Err(Guided::new(msg, None));
     }

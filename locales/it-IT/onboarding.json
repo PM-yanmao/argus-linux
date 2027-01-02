@@ -79,7 +79,7 @@
     "title": "Tutto pronto",
     "body": "Alcuni modi per muoversi più velocemente:",
     "pages": "{keys} o {cycle} cambia pagina, {search} cerca nella pagina corrente",
-    "menu": "Fare clic destro su un processo per terminarlo, cambiarne la priorità, attivare la modalità efficienza o aggiungere una regola; Ctrl + clic o Shift + clic ne seleziona diversi per agire su tutti insieme",
+    "menu": "Fare clic destro su un processo per terminarlo, cambiarne la priorità, associare i core CPU o aggiungere una regola; Ctrl + clic o Shift + clic ne seleziona diversi per agire su tutti insieme",
     "pick": "Trascinare il pulsante del mirino in alto a destra su qualsiasi finestra per trovarne il processo",
     "drop": "Trascinare un file o una cartella sulla finestra per trovare i processi che lo stanno usando",
     "history": "La pagina Cronologia registra l'utilizzo delle risorse e i processi più attivi in ogni momento; Osserva processo nel menu contestuale di un processo continua a registrare le letture di quel programma",

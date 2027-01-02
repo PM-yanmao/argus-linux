@@ -228,6 +228,17 @@
       "body": "授權記錄已遺失，無法確認原授權帳戶。修復將重新安裝服務檔案並授權給目前 Windows 帳戶（僅限通過驗證的 Argus），已啟用的工作管理員取代將先還原為 Windows 工作管理員。修復需要系統管理員授權。",
       "confirm": "修復並啟用",
       "action": "修復服務"
+    },
+    "linux": {
+      "title": "系統管理員權限（sudo / pkexec）",
+      "desc": "取得 root 權限以管理所有系統處理程序、讀取受限 DMI/IO 資訊及直接控制系統服務。",
+      "requesting": "正在要求授權…",
+      "elevated": "已取得 root 權限（UID 0）",
+      "standard": "目前為標準使用者權限",
+      "noteStandard": "從這裡提權後，主程式以系統管理員身分執行，系統匣和小工具仍由目前使用者執行。",
+      "noteConnected": "已連線一般使用者的桌面工作階段。系統匣和小工具不使用系統管理員權限。",
+      "noteDisconnected": "未連線一般使用者的桌面工作階段。請用一般使用者啟動 Argus，再從這裡提權。",
+      "restartAsRoot": "以系統管理員權限重新啟動"
     }
   },
   "taskManager": {
@@ -687,6 +698,14 @@
       "title": "在免安裝版中開啟管理員執行？",
       "body": "開啟後會在工作排程器註冊持久化工作，並在 Program Files 下的 Argus Privileged 保留受保護複本。免安裝版沒有系統解除安裝入口，移動或刪除程式檔案前務必先關閉此開關或使用「清理系統元件」。日常使用建議改用安裝版。",
       "confirm": "仍然開啟"
+    },
+    "linux": {
+      "resolveExecutable": "無法定位 Argus 執行檔：{error}",
+      "missingHelper": "找不到 pkexec 或無法執行 sudo：{error}",
+      "launchPkexec": "啟動 pkexec 失敗：{error}",
+      "cancelled": "已取消系統管理員授權",
+      "failedWithCode": "取得 root 權限失敗（結束代碼 {code}）",
+      "failed": "取得 root 權限失敗"
     }
   },
   "appearance": {

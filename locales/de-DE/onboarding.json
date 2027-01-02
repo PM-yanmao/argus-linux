@@ -79,7 +79,7 @@
     "title": "Einrichtung abgeschlossen",
     "body": "Einige Möglichkeiten für die schnelle Bedienung:",
     "pages": "{keys} oder {cycle} wechselt die Seite, {search} durchsucht die aktuelle Seite",
-    "menu": "Ein Rechtsklick auf einen Prozess bietet Beenden, Priorität, Effizienzmodus und Regeln an; mit Strg + Klick oder Umschalt + Klick lassen sich mehrere Prozesse gemeinsam bearbeiten",
+    "menu": "Ein Rechtsklick auf einen Prozess bietet Beenden, Priorität, CPU-Kernzuweisung und Regeln an; mit Strg + Klick oder Umschalt + Klick lassen sich mehrere Prozesse gemeinsam bearbeiten",
     "pick": "Das Fadenkreuz oben rechts auf ein beliebiges Fenster ziehen, um dessen Prozess zu finden",
     "drop": "Eine Datei oder einen Ordner auf das Fenster ziehen, um die verwendenden Prozesse zu finden",
     "history": "Der Verlauf enthält die Ressourcennutzung und die jeweils aktivsten Prozesse; „Prozess beobachten“ im Kontextmenü eines Prozesses zeichnet dessen Werte laufend auf",

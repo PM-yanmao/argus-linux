@@ -745,7 +745,9 @@
     "utilization": "الاستخدام",
     "sharedMemory": "الذاكرة المشتركة",
     "totalMemory": "إجمالي الذاكرة",
-    "physicalLocation": "الموقع الفعلي"
+    "physicalLocation": "الموقع الفعلي",
+    "maxSpeed": "Max speed",
+    "device": "Device"
   },
   "battery": {
     "title": "البطارية",

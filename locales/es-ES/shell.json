@@ -132,5 +132,8 @@
     "label": "Buscar proceso de una ventana",
     "hint": "Mantener pulsado y arrastrar hasta una ventana; soltar para localizar su proceso",
     "dragNotice": "Mantener pulsada la mira y arrastrarla hasta una ventana de destino; soltar para localizar su proceso."
+  },
+  "tray": {
+    "open": "Open Argus"
   }
 }

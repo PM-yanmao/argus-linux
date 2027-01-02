@@ -132,5 +132,8 @@
     "label": "Localizar processo da janela",
     "hint": "Pressione e arraste até uma janela, depois solte para localizar o processo",
     "dragNotice": "Pressione e arraste a mira até uma janela de destino, depois solte para localizar o processo."
+  },
+  "tray": {
+    "open": "Open Argus"
   }
 }

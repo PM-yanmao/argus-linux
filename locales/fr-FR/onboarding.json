@@ -79,7 +79,7 @@
     "title": "Configuration terminée",
     "body": "Quelques raccourcis pour gagner du temps :",
     "pages": "{keys} ou {cycle} change de page ; {search} recherche dans la page actuelle",
-    "menu": "Faites un clic droit sur un processus pour le terminer, changer sa priorité, activer le mode d’efficacité ou ajouter une règle ; Ctrl + clic ou Maj + clic en sélectionne plusieurs pour agir sur tous à la fois",
+    "menu": "Faites un clic droit sur un processus pour le terminer, changer sa priorité, lier des cœurs CPU ou ajouter une règle ; Ctrl + clic ou Maj + clic en sélectionne plusieurs pour agir sur tous à la fois",
     "pick": "Faites glisser le réticule, en haut à droite, sur une fenêtre pour trouver son processus",
     "drop": "Déposez un fichier ou un dossier sur la fenêtre pour trouver les processus qui l’utilisent",
     "history": "La page Historique conserve l’utilisation des ressources et les processus les plus actifs à chaque instant ; Observer le processus, dans le menu contextuel d’un processus, enregistre en continu les mesures de ce programme",

@@ -79,7 +79,7 @@
     "title": "Tudo pronto",
     "body": "Alguns atalhos para usar o Argus com mais agilidade:",
     "pages": "{keys} ou {cycle} alterna entre páginas; {search} pesquisa na página atual",
-    "menu": "Clique com o botão direito em um processo para finalizá-lo, alterar a prioridade, ativar o Modo de eficiência ou adicionar uma regra; segure Ctrl ou Shift ao clicar para selecionar vários processos e aplicar ações a todos de uma vez",
+    "menu": "Clique com o botão direito em um processo para finalizá-lo, alterar a prioridade, definir afinidade de CPU ou adicionar uma regra; segure Ctrl ou Shift ao clicar para selecionar vários processos e aplicar ações a todos de uma vez",
     "pick": "Arraste o botão de mira no canto superior direito até qualquer janela para localizar o processo correspondente",
     "drop": "Arraste um arquivo ou pasta para a janela para encontrar os processos que o estão usando",
     "history": "A página Histórico registra o uso de recursos e os processos mais ativos em cada momento; escolher “Observar processo” no menu de contexto de um processo mantém o registro contínuo das leituras desse programa",

@@ -1062,39 +1062,17 @@ impl Desktop {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> SectionCard {
-        let is_zh = argus_core::i18n::shown_tag().starts_with("zh");
         let elevated = self.held.info.elevated;
         let busy = self.overlay.busy.contains("administrator");
-        let title = if is_zh {
-            "管理员权限（sudo / pkexec）"
-        } else {
-            "Root privileges (sudo / pkexec)"
-        }
-        .to_owned();
-        let desc = if is_zh {
-            "获取 root 权限以管理所有系统进程、读取受限 DMI/IO 信息及直接控制系统服务。"
-        } else {
-            "Run with root privileges to manage all system processes, read restricted DMI/I/O telemetry, and control system services directly."
-        }
-        .to_owned();
-        let state = if busy {
-            if is_zh {
-                "正在请求授权…"
-            } else {
-                "Requesting authorization…"
-            }
+        let title = label("settings.privilege.linux.title");
+        let desc = label("settings.privilege.linux.desc");
+        let state = label(if busy {
+            "settings.privilege.linux.requesting"
         } else if elevated {
-            if is_zh {
-                "已获取 root 权限（UID 0）"
-            } else {
-                "Running as root (UID 0)"
-            }
-        } else if is_zh {
-            "当前为标准用户权限"
+            "settings.privilege.linux.elevated"
         } else {
-            "Running as standard user"
-        }
-        .to_owned();
+            "settings.privilege.linux.standard"
+        });
         let tone = if busy {
             "busy"
         } else if elevated {
@@ -1102,14 +1080,11 @@ impl Desktop {
         } else {
             "muted"
         };
-        let note_text = match (elevated, crate::shell::bridge::connected(), is_zh) {
-            (false, _, true) => "从这里提权后，主程序以管理员身份运行，托盘和小组件仍由当前用户运行。",
-            (false, _, false) => "Restart here to run Argus as root while keeping the tray and widgets in your user session.",
-            (true, true, true) => "已连接普通用户的桌面会话。托盘和小组件不使用管理员权限。",
-            (true, true, false) => "Connected to the user session. The tray and widgets run without root privileges.",
-            (true, false, true) => "未连接普通用户的桌面会话。请用普通用户启动 Argus，再从这里提权。",
-            (true, false, false) => "No user session connected. Start Argus as a regular user and restart as root here.",
-        };
+        let note_text = label(match (elevated, crate::shell::bridge::connected()) {
+            (false, _) => "settings.privilege.linux.noteStandard",
+            (true, true) => "settings.privilege.linux.noteConnected",
+            (true, false) => "settings.privilege.linux.noteDisconnected",
+        });
         let note = div().child(note_text).into_any_element();
         let error = self
             .overlay
@@ -1120,11 +1095,7 @@ impl Desktop {
         let error = self.card_error_opt("administrator", error, cx);
         let mut controls = Vec::new();
         if !elevated {
-            let btn_label = if is_zh {
-                "以管理员权限重启"
-            } else {
-                "Restart as root"
-            };
+            let btn_label = label("settings.privilege.linux.restartAsRoot");
             controls.push(
                 self.btn("linux-elevate", btn_label, Some("ShieldIcon"), Tone::Accent)
                     .inert(busy)
